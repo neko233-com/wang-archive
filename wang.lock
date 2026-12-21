@@ -8,6 +8,13 @@ tag = "v0.1.0"
 commit = "79281ecec18af861c228e6a39a5a25c54d31bb33"
 
 [[packages]]
+name = "crc"
+git = "https://github.com/neko233-com/wang-crc"
+selector = "tag"
+tag = "v0.1.0"
+commit = "35b611c1c1fb61f1c6967feb6af3788032ff9327"
+
+[[packages]]
 name = "crypto"
 git = "https://github.com/neko233-com/wang-crypto"
 selector = "tag"
@@ -18,15 +25,8 @@ commit = "fd04495487bf9863039bc96673b518f02a63a513"
 name = "deflate"
 git = "https://github.com/neko233-com/wang-deflate"
 selector = "tag"
-tag = "v0.2.0"
-commit = "b67ec77f5ed7d4464c2ad7f0711364abe1895f8f"
-
-[[packages]]
-name = "crc"
-git = "https://github.com/neko233-com/wang-crc"
-selector = "tag"
-tag = "v0.1.0"
-commit = "35b611c1c1fb61f1c6967feb6af3788032ff9327"
+tag = "v0.3.0"
+commit = "6288798447c391971334e3d3addd909d076b64ea"
 
 [[packages]]
 name = "wjson"

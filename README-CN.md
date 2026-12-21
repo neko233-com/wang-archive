@@ -14,7 +14,13 @@
 - `Crc32`：按 hex 字节计算 ZIP CRC32。
 - `src/Resources.wang`：校验内置清单和 ZIP 测试夹具。
 
+### XZ 容器
+
+`XzIsXz(hex)`、`XzCompress(dataHex)`、`XzDecompress(hex)`、`XzDecompressResult(hex)` 支持 `.xz` 流容器（stream header、block header、index、footer、CRC）。编码端使用 **LZMA2 未压缩 chunk** 生成合法 `.xz` 文件（不做熵编码压缩），已通过 Python liblzma 校验；解码端支持未压缩 LZMA2 chunk，遇到压缩 chunk 返回 `compressed_lzma2_chunk_unsupported`。`tests/resources/xz_sample.xz.hex` 为经 liblzma 验证的 1500 字节样本。
+
 ## 边界
+
+XZ 目前仅为容器层，不含 LZMA2 区间编码器/字典压缩。
 
 DEFLATE 写入采用确定性 greedy LZ77 + fixed-Huffman，不是动态 Huffman/最优压缩率实现。传统 ZipCrypto 仅提供**解密**用于旧包恢复；该算法本身较弱，因此不提供加密写出。WinZip AES AE-2 写出与 AE-1/AE-2 读取已支持；分卷、构建后归档修改和 data descriptor 流式输出尚未实现。长度为 0 的目录条目允许存在。
 

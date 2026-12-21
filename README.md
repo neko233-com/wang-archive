@@ -14,7 +14,13 @@ ZIP/ZIP64 archive reader/writer for **stored (method 0)** and **DEFLATE (method 
 - `Crc32` computes the ZIP CRC32 check value over hex bytes.
 - `src/Resources.wang` validates the embedded manifest and ZIP fixtures.
 
+### XZ container
+
+`XzIsXz(hex)`, `XzCompress(dataHex)`, `XzDecompress(hex)` and `XzDecompressResult(hex)` read/write the `.xz` stream container (stream header, block header, index, footer, CRCs). The encoder emits valid `.xz` files using **LZMA2 uncompressed chunks** (no entropy compression), verified against Python liblzma. The decoder supports uncompressed LZMA2 chunks and returns `compressed_lzma2_chunk_unsupported` for compressed LZMA2 chunks. `tests/resources/xz_sample.xz.hex` holds a 1500-byte sample validated by liblzma.
+
 ## Scope
+
+XZ compression is container-only (no LZMA2 range coder/dictionary compression).
 
 DEFLATE writing uses a deterministic greedy LZ77 + fixed-Huffman encoder rather than an optimal-ratio/dynamic-Huffman compressor. ZipCrypto decryption is provided for legacy archive recovery; ZipCrypto is weak and encrypted writing is intentionally not exposed. WinZip AES AE-2 writing and AE-1/AE-2 reading are supported; split/spanned archives, ZIP modifications after build, and data-descriptor streaming output are not implemented. Directory entries with zero uncompressed size are accepted.
 

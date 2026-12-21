@@ -512,3 +512,13 @@ pub fn Find(z: Zip, name: string) -> string {
     }
     return "";
 }
+
+// ---------------------------------------------------------------------------
+// XZ stream container (LZMA2 uncompressed chunks)
+// ---------------------------------------------------------------------------
+import "Xz.wang" as Xz;
+
+pub fn XzIsXz(hex: string) -> bool { return Xz.IsXz(hex); }
+pub fn XzCompress(dataHex: string) -> string { return Xz.Compress(dataHex); }
+pub fn XzDecompress(hex: string) -> string { return Xz.Decompress(hex).DataHex; }
+pub fn XzDecompressResult(hex: string) -> Xz.XzResult { return Xz.Decompress(hex); }

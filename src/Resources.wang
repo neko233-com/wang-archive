@@ -11,7 +11,7 @@ pub class Validation {
 }
 
 pub fn ManifestJson() -> string {
-    return r#"{"name":"wang-archive","version":"0.6.0","kind":"second-party","entry":"src/lib.wang","capabilities":["zip","zip64-read","zip64-write","zipcrypto-read","zip-aes-read","zip-aes-write","aes-128","aes-192","aes-256","stored","deflate-read","deflate-write","central-directory","crc32"]}"#;
+    return r#"{"name":"wang-archive","version":"0.7.0","kind":"second-party","entry":"src/lib.wang","capabilities":["zip","zip64-read","zip64-write","zipcrypto-read","zip-aes-read","zip-aes-write","aes-128","aes-192","aes-256","stored","deflate-read","deflate-write","central-directory","crc32","xz","xz-container","xz-read","xz-write"]}"#;
 }
 
 pub fn ValidateManifest(text: string) -> Validation {
