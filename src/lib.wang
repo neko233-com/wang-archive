@@ -522,3 +522,13 @@ pub fn XzIsXz(hex: string) -> bool { return Xz.IsXz(hex); }
 pub fn XzCompress(dataHex: string) -> string { return Xz.Compress(dataHex); }
 pub fn XzDecompress(hex: string) -> string { return Xz.Decompress(hex).DataHex; }
 pub fn XzDecompressResult(hex: string) -> Xz.XzResult { return Xz.Decompress(hex); }
+
+// ---------------------------------------------------------------------------
+// Zstandard frame container (raw/RLE blocks)
+// ---------------------------------------------------------------------------
+import "Zstd.wang" as Zstd;
+
+pub fn ZstdIsZstd(hex: string) -> bool { return Zstd.IsZstd(hex); }
+pub fn ZstdCompress(dataHex: string) -> string { return Zstd.Compress(dataHex); }
+pub fn ZstdDecompress(hex: string) -> string { return Zstd.Decompress(hex).DataHex; }
+pub fn ZstdDecompressResult(hex: string) -> Zstd.ZstdResult { return Zstd.Decompress(hex); }

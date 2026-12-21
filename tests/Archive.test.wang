@@ -167,3 +167,25 @@ fn xz_fixture_from_liblzma_validated_stream(){
     Assert(r.Ok);
     AssertEq(r.DataHex.Len(), 9000);
 }
+
+@Test
+fn zstd_frame_roundtrip_and_cli_fixture(){
+    Assert(ar.ZstdIsZstd("28b52ffd"));
+    AssertEq(ar.ZstdDecompress(ar.ZstdCompress("")), "");
+    var payload: string = "";
+    var i: int32 = 0;
+    while (i < 1500) { payload += bytes.HexByte((i * 7) % 256); i += 1; }
+    let compressed: string = ar.ZstdCompress(payload);
+    Assert(ar.ZstdIsZstd(compressed));
+    AssertEq(ar.ZstdDecompress(compressed), payload);
+    var rle: string = "";
+    i = 0;
+    while (i < 300) { rle += "41"; i += 1; }
+    let rleCompressed: string = ar.ZstdCompress(rle);
+    AssertEq(rleCompressed.Len(), 22);
+    AssertEq(ar.ZstdDecompress(rleCompressed), rle);
+    let fixture: string = io.read_all("tests/resources/zstd_sample.zst.hex");
+    AssertEq(ar.ZstdDecompress(fixture), "68656c6c6f2077616e67207a737464");
+    AssertEq(ar.ZstdDecompressResult("0000").Error, "bad_zstd_magic");
+    AssertEq(ar.ZstdDecompressResult(compressed + "00").Error, "trailing_bytes");
+}
