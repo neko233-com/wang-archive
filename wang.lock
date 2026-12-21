@@ -8,6 +8,13 @@ tag = "v0.1.0"
 commit = "79281ecec18af861c228e6a39a5a25c54d31bb33"
 
 [[packages]]
+name = "crypto"
+git = "https://github.com/neko233-com/wang-crypto"
+selector = "tag"
+tag = "v0.2.0"
+commit = "fd04495487bf9863039bc96673b518f02a63a513"
+
+[[packages]]
 name = "deflate"
 git = "https://github.com/neko233-com/wang-deflate"
 selector = "tag"
