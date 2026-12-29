@@ -27,6 +27,8 @@ Use the exact package API, not a guessed standard-library equivalent.
 
 ## Local validation
 
+- The five dependency selectors track `main`. For an archive development checkout with an empty `WANG_HOME`, run `wang get --update .`, review any changes to the tracked `wang.lock`, and verify the resolved commits before testing. With the matching cache already present, run `wang get .` to reuse the lock.
+
 - Start with `wang check .`; run only the affected existing test group(s): `tests/Archive.test.wang`, `tests/Resources.test.wang`.
 - Example from repo root: `wang test tests/Archive.test.wang --strict -j 1` and `wang test tests/Archive.test.wang --strict --native -j 1`. These are commands, not new verification receipts. Use only the changed test group during development; use explicit synthetic/local service fixtures and remove only owned scratch processes/files.
 - If the checked compiler or dependency rejects older syntax, migrate intentionally with tests; never disable ownership to hide a diagnostic. Do not claim TLS, live service, platform or production acceptance beyond actual evidence.
