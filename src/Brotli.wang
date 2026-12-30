@@ -1,7 +1,8 @@
 // Brotli stream container: emits valid RFC 7932 streams made of uncompressed meta-blocks,
 // and reads streams whose meta-blocks are uncompressed (compressed meta-blocks are rejected).
 
-import bytes;
+import ByteCodec;
+import "HexInput.wang" as HexInput;
 
 pub class BrotliResult {
     Ok: bool;
@@ -15,7 +16,7 @@ class BitOut {
     Hex: string;
 
     fn OutByte(b: int64) -> void {
-        self.Hex += bytes.HexByte(b % 256);
+        self.Hex += ByteCodec.HexByte(b % 256);
     }
 
     fn OutFlush() -> void {
@@ -57,7 +58,8 @@ pub fn IsBrotli(hex: string) -> bool {
 }
 
 pub fn Compress(dataHex: string) -> string {
-    const h: string = dataHex.Trim();
+    if (dataHex.Len() > 2097152 || !HexInput.Valid(dataHex)) { return ""; }
+    const h: string = dataHex.ToLower();
     const n: int64 = h.Len() / 2;
     var bo: BitOut = new BitOut { Acc: 0, Bits: 0, Hex: "" };
     // WBITS=24: 1 + 3-bit code 7 (LSB-first value 0x0f over 4 bits).
@@ -77,7 +79,7 @@ pub fn Compress(dataHex: string) -> string {
         OutBits(bo, chunk - 1, 16); // MLEN
         OutBits(bo, 1, 1);        // ISUNCOMPRESSED=1
         OutAlign(bo);
-        bo.Hex += bytes.SliceBytes(h, pos, chunk);
+        bo.Hex += ByteCodec.SliceBytes(h, pos, chunk);
         pos += chunk;
     }
     OutBits(bo, 1, 1); // ISLAST
@@ -94,15 +96,20 @@ fn ReadBits(h: string, pos: int64, bitPos: int64, n: int64) -> int64 {
         const p: int64 = bitPos + i;
         const byteIdx: int64 = pos + p / 8;
         if (byteIdx >= h.Len() / 2) { return -1; }
-        const b: int64 = (bytes.ByteAt(h, byteIdx) / Pow2(p % 8)) % 2;
+        const b: int64 = (ByteCodec.ByteAt(h, byteIdx) / Pow2(p % 8)) % 2;
         r += b * Pow2(i);
         i += 1;
     }
     return r;
 }
 
-pub fn Decompress(hex: string) -> BrotliResult {
-    const h: string = hex.Trim();
+pub fn Decompress(hex: string) -> BrotliResult { return DecompressLimited(hex,1048576); }
+
+pub fn DecompressLimited(hex: string,maxOutput:int32) -> BrotliResult {
+    if (maxOutput < 0 || maxOutput > 8388608) { return Fail("invalid_limit"); }
+    if (hex.Len() > 16777216) { return Fail("input_limit"); }
+    if (!HexInput.Valid(hex)) { return Fail("invalid_hex"); }
+    const h: string = hex.ToLower();
     if (h.Len() % 2 != 0) { return Fail("odd_hex_length"); }
     const totalBits: int64 = (h.Len() / 2) * 8;
     var bitPos: int64 = 0;
@@ -112,13 +119,14 @@ pub fn Decompress(hex: string) -> BrotliResult {
     if (first == 1) {
         const wb: int64 = ReadBits(h, 0, bitPos, 3);
         if (wb < 0) { return Fail("truncated_header"); }
+        if (wb == 0) { return Fail("extended_window_unsupported"); }
         bitPos += 3;
     }
     var out: string = "";
     var guard: int64 = 0;
     while (true) {
         guard += 1;
-        if (guard > 1048576) { return Fail("too_many_meta_blocks"); }
+        if (guard > 4096) { return Fail("too_many_meta_blocks"); }
         const isLast: int64 = ReadBits(h, 0, bitPos, 1);
         if (isLast < 0) { return Fail("truncated_meta_header"); }
         bitPos += 1;
@@ -127,6 +135,7 @@ pub fn Decompress(hex: string) -> BrotliResult {
             if (isEmpty < 0) { return Fail("truncated_meta_header"); }
             bitPos += 1;
             if (isEmpty == 1) { break; }
+            return Fail("compressed_final_block_unsupported");
         }
         const mn: int64 = ReadBits(h, 0, bitPos, 2);
         if (mn < 0) { return Fail("truncated_meta_header"); }
@@ -134,6 +143,7 @@ pub fn Decompress(hex: string) -> BrotliResult {
         if (mn == 3) { return Fail("reserved_mnibbles"); }
         const mlen: int64 = ReadBits(h, 0, bitPos, 4 * (4 + mn));
         if (mlen < 0) { return Fail("truncated_mlen"); }
+        if (mn > 0 && mlen < Pow2(4*(3+mn))) { return Fail("noncanonical_mlen"); }
         bitPos += 4 * (4 + mn);
         const len: int64 = mlen + 1;
         const isUncompressed: int64 = ReadBits(h, 0, bitPos, 1);
@@ -142,13 +152,15 @@ pub fn Decompress(hex: string) -> BrotliResult {
         if (isUncompressed != 1) { return Fail("compressed_meta_block_unsupported"); }
         // Align to next byte boundary.
         const rem: int64 = bitPos % 8;
-        if (rem != 0) { bitPos += 8 - rem; }
+        if (rem != 0) { if (ReadBits(h,0,bitPos,8-rem)!=0) { return Fail("invalid_padding"); } bitPos += 8-rem; }
         const startByte: int64 = bitPos / 8;
         if (startByte + len > h.Len() / 2) { return Fail("truncated_uncompressed_block"); }
-        out += bytes.SliceBytes(h, startByte, len);
+        if (len > maxOutput-out.Len()/2) { return Fail("output_limit"); }
+        out += ByteCodec.SliceBytes(h, startByte, len);
         bitPos = (startByte + len) * 8;
     }
-    // Remaining bits must be zero padding within the final byte or trailing zero bytes.
+    // Only padding bits within the final byte are admitted; trailing bytes are not.
+    if (totalBits-bitPos >= 8) { return Fail("trailing_bytes"); }
     var p: int64 = bitPos;
     while (p < totalBits) {
         const b: int64 = ReadBits(h, 0, p, 1);

@@ -1,8 +1,9 @@
 // Minimal conforming .xz stream container over LZMA2 uncompressed chunks.
 // Produces valid xz streams readable by liblzma/xz; decodes uncompressed LZMA2 chunks.
 
-import bytes;
-import crc;
+import ByteCodec;
+import "HexInput.wang" as HexInput;
+import Crc;
 
 pub class XzResult {
     Ok: bool;
@@ -11,11 +12,11 @@ pub class XzResult {
 }
 
 fn CrcLe(hex: string) -> string {
-    return bytes.WriteU32LE(crc.Crc32(hex));
+    return ByteCodec.WriteU32LE(Crc.Crc32(hex));
 }
 
 fn U16Be(v: int64) -> string {
-    return bytes.HexByte(v / 256) + bytes.HexByte(v % 256);
+    return ByteCodec.HexByte(v / 256) + ByteCodec.HexByte(v % 256);
 }
 
 fn AppendZeroPad(hex: string, mod: int32) -> string {
@@ -33,25 +34,11 @@ fn VliEncode(v: int64) -> string {
     var x: int64 = v;
     if (x < 0) { x = 0; }
     while (x >= 128) {
-        out += bytes.HexByte(x % 128 + 128);
+        out += ByteCodec.HexByte(x % 128 + 128);
         x = x / 128;
     }
-    out += bytes.HexByte(x);
+    out += ByteCodec.HexByte(x);
     return out;
-}
-
-fn VliDecode(hex: string, pos: int32) -> int64 {
-    var result: int64 = 0;
-    var shift: int64 = 1;
-    var p: int32 = pos;
-    while (p < hex.Len() / 2) {
-        const b: int64 = bytes.ByteAt(hex, p as int64);
-        result += (b % 128) * shift;
-        if (b < 128) { return result; }
-        shift = shift * 128;
-        p += 1;
-    }
-    return result;
 }
 
 pub fn IsXz(hex: string) -> bool {
@@ -60,6 +47,7 @@ pub fn IsXz(hex: string) -> bool {
 }
 
 pub fn Compress(dataHex: string) -> string {
+    if (dataHex.Len() > 2097152 || !HexInput.Valid(dataHex)) { return ""; }
     const data: string = dataHex.ToLower();
     const totalBytes: int32 = data.Len() / 2;
     if (totalBytes == 0) {
@@ -69,7 +57,7 @@ pub fn Compress(dataHex: string) -> string {
         const icrc: string = CrcLe(index);
         // backward size covers the full index field including CRC
         const emptyBackward: int64 = index.Len() / 2 / 4 + 1 - 1;
-        const footerBody: string = bytes.WriteU32LE(emptyBackward) + "0000";
+        const footerBody: string = ByteCodec.WriteU32LE(emptyBackward) + "0000";
         return sh + index + icrc + CrcLe(footerBody) + footerBody + "595a";
     }
     // stream header
@@ -83,7 +71,7 @@ pub fn Compress(dataHex: string) -> string {
         if (chunkLen > 65536) { chunkLen = 65536; }
         if (first) { compressed += "01"; first = false; } else { compressed += "02"; }
         compressed += U16Be(chunkLen as int64 - 1);
-        compressed += bytes.SliceBytes(data, offset as int64, chunkLen as int64);
+        compressed += ByteCodec.SliceBytes(data, offset as int64, chunkLen as int64);
         offset += chunkLen;
     }
     compressed += "00"; // LZMA2 end marker
@@ -98,57 +86,69 @@ pub fn Compress(dataHex: string) -> string {
     indexRaw = AppendZeroPad(indexRaw, 4);
     const indexCrc: string = CrcLe(indexRaw);
     const backwardSize: int64 = (indexRaw.Len() / 2 + 4) / 4 - 1;
-    const footerBody: string = bytes.WriteU32LE(backwardSize) + "0000";
+    const footerBody: string = ByteCodec.WriteU32LE(backwardSize) + "0000";
     const footer: string = CrcLe(footerBody) + footerBody + "595a";
     return out + indexRaw + indexCrc + footer;
 }
 
-pub fn Decompress(hex: string) -> XzResult {
-    const h: string = hex.ToLower();
-    if (!IsXz(h)) { return new XzResult { Ok: false, Error: "bad_magic", DataHex: "" }; }
-    const totalBytes: int32 = h.Len() / 2;
-    if (totalBytes < 24) { return new XzResult { Ok: false, Error: "truncated", DataHex: "" }; }
-    if (h.Substr(totalBytes * 2 - 4, 4) != "595a") { return new XzResult { Ok: false, Error: "bad_footer_magic", DataHex: "" }; }
-    var out: string = "";
-    var pos: int32 = 12;
-    const footerStart: int32 = totalBytes - 12;
-    while (pos < footerStart) {
-        const ind: int32 = bytes.ByteAt(h, pos as int64) as int32;
-        if (ind == 0) { break; } // index starts
-        const headerSize: int32 = (ind + 1) * 4;
-        if (pos + headerSize > footerStart) { return new XzResult { Ok: false, Error: "truncated_header", DataHex: "" }; }
-        const headerHex: string = bytes.SliceBytes(h, pos as int64, headerSize as int64);
-        const expectedCrc: string = CrcLe(headerHex.Substr(0, headerHex.Len() - 8));
-        if (headerHex.Substr(headerHex.Len() - 8, 8) != expectedCrc) { return new XzResult { Ok: false, Error: "header_crc_mismatch", DataHex: "" }; }
-        // single filter LZMA2: size byte, flags, 0x21, propsSize 1, props, padding
-        const flags: string = headerHex.Substr(2, 2);
-        if (flags != "00") { return new XzResult { Ok: false, Error: "unsupported_header_flags", DataHex: "" }; }
-        const filterId: string = headerHex.Substr(4, 2);
-        if (filterId != "21") { return new XzResult { Ok: false, Error: "unsupported_filter", DataHex: "" }; }
-        const propsSize: int32 = bytes.ByteAt(headerHex, 3) as int32;
-        if (propsSize != 1) { return new XzResult { Ok: false, Error: "unsupported_props", DataHex: "" }; }
-        const blockStart: int32 = pos;
-        pos = pos + headerSize;
-        // LZMA2 chunks
-        while (pos < footerStart) {
-            const ctrl: int32 = bytes.ByteAt(h, pos as int64) as int32;
-            if (ctrl == 0) { pos += 1; break; }
-            if (ctrl == 1 || ctrl == 2) {
-                if (pos + 3 > footerStart) { return new XzResult { Ok: false, Error: "truncated_chunk", DataHex: "" }; }
-                const chunkSize: int32 = bytes.ReadU16BE(h, (pos + 1) as int64) as int32 + 1;
-                if (pos + 3 + chunkSize > footerStart) { return new XzResult { Ok: false, Error: "truncated_chunk_data", DataHex: "" }; }
-                out += bytes.SliceBytes(h, (pos + 3) as int64, chunkSize as int64);
-                pos = pos + 3 + chunkSize;
-            } else if (ctrl >= 0x80) {
-                return new XzResult { Ok: false, Error: "compressed_lzma2_chunk_unsupported", DataHex: "" };
-            } else {
-                return new XzResult { Ok: false, Error: "bad_lzma2_control", DataHex: "" };
-            }
+fn Fail(error: string) -> XzResult { return new XzResult { Ok: false, Error: error, DataHex: "" }; }
+
+pub fn Decompress(hex: string) -> XzResult { return DecompressLimited(hex,1048576); }
+
+// Single stream, raw LZMA2 chunks, no block checksum or CRC32. Header, block header,
+// exact index records, padding and footer are verified before returning data.
+pub fn DecompressLimited(hex: string, maxOutput: int32) -> XzResult {
+    if (maxOutput < 0 || maxOutput > 8388608) { return Fail("invalid_limit"); }
+    if (hex.Len() > 16777216) { return Fail("input_limit"); }
+    if (!HexInput.Valid(hex)) { return Fail("invalid_hex"); }
+    const h = hex.ToLower();
+    if (!IsXz(h)) { return Fail("bad_magic"); }
+    const total = h.Len()/2;
+    if (total < 32 || total % 4 != 0) { return Fail("truncated"); }
+    const footer = total-12;
+    if (ByteCodec.SliceBytes(h,footer+10,2)!="595a") { return Fail("bad_footer_magic"); }
+    const streamFlags = ByteCodec.SliceBytes(h,6,2);
+    if (streamFlags != "0000" && streamFlags != "0001") { return Fail("unsupported_check"); }
+    if (ByteCodec.SliceBytes(h,8,4)!=CrcLe(streamFlags) || ByteCodec.SliceBytes(h,footer+8,2)!=streamFlags || ByteCodec.SliceBytes(h,footer,4)!=CrcLe(ByteCodec.SliceBytes(h,footer+4,6))) { return Fail("stream_crc_mismatch"); }
+    const indexBytes = (ByteCodec.ReadU32LE(h,footer+4)+1)*4;
+    if (indexBytes < 8 || indexBytes > footer-12) { return Fail("invalid_index_size"); }
+    const indexStart = footer-indexBytes;
+    var pos: int32 = 12; var out: string = ""; var records: string = ""; var count: int64 = 0;
+    while (pos < indexStart) {
+        if (count >= 4096) { return Fail("block_limit"); }
+        const blockStart = pos;
+        const ind = ByteCodec.ByteAt(h,pos);
+        if (ind == 0) { return Fail("unexpected_index"); }
+        const headerSize = ((ind+1)*4) as int32;
+        if (headerSize < 8 || headerSize > indexStart-pos) { return Fail("truncated_header"); }
+        const header = ByteCodec.SliceBytes(h,pos,headerSize);
+        if (ByteCodec.SliceBytes(header,headerSize-4,4)!=CrcLe(ByteCodec.SliceBytes(header,0,headerSize-4))) { return Fail("header_crc_mismatch"); }
+        if (ByteCodec.ByteAt(header,1)!=0 || ByteCodec.ByteAt(header,2)!=33 || ByteCodec.ByteAt(header,3)!=1 || ByteCodec.ByteAt(header,4)>40) { return Fail("unsupported_filter_or_header"); }
+        var padding: int32 = 5;
+        while (padding < headerSize-4) { if (ByteCodec.ByteAt(header,padding)!=0) { return Fail("bad_header_padding"); } padding += 1; }
+        pos += headerSize;
+        var block: string = ""; var first: bool = true; var finished: bool = false;
+        while (pos < indexStart && !finished) {
+            const ctrl = ByteCodec.ByteAt(h,pos);
+            if (ctrl==0) { pos += 1; finished=true; }
+            else if (ctrl==1 || ctrl==2) {
+                if (first && ctrl!=1) { return Fail("missing_dictionary_reset"); } first=false;
+                if (pos > indexStart-3) { return Fail("truncated_chunk"); }
+                const len = (ByteCodec.ReadU16BE(h,pos+1)+1) as int32;
+                if (len > indexStart-pos-3) { return Fail("truncated_chunk_data"); }
+                if (len > maxOutput-out.Len()/2-block.Len()/2) { return Fail("output_limit"); }
+                block += ByteCodec.SliceBytes(h,pos+3,len); pos += 3+len;
+            } else if (ctrl>=128) { return Fail("compressed_lzma2_chunk_unsupported"); }
+            else { return Fail("bad_lzma2_control"); }
         }
-        // block padding to 4-byte boundary (header already multiple of 4)
-        const used: int32 = pos - blockStart;
-        const rem: int32 = used % 4;
-        if (rem != 0) { pos = pos + (4 - rem); }
+        if (!finished) { return Fail("missing_block_end"); }
+        var unpadded: int64 = pos-blockStart;
+        while ((pos-blockStart)%4!=0) { if (pos>=indexStart || ByteCodec.ByteAt(h,pos)!=0) { return Fail("invalid_block_padding"); } pos += 1; }
+        if (streamFlags=="0001") { if (pos>indexStart-4 || ByteCodec.SliceBytes(h,pos,4)!=CrcLe(block)) { return Fail("block_crc_mismatch"); } pos += 4; unpadded += 4; }
+        records += VliEncode(unpadded)+VliEncode(block.Len()/2); count += 1; out += block;
     }
-    return new XzResult { Ok: true, Error: "", DataHex: out };
+    const indexRaw = AppendZeroPad("00"+VliEncode(count)+records,4);
+    const expectedIndex = indexRaw+CrcLe(indexRaw);
+    if (pos != indexStart || expectedIndex.Len()/2 != indexBytes || ByteCodec.SliceBytes(h,indexStart,indexBytes)!=expectedIndex) { return Fail("index_mismatch"); }
+    return new XzResult { Ok:true, Error:"", DataHex:out };
 }

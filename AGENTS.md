@@ -1,9 +1,10 @@
 # wang-archive agent guidance
 
 - Load [the repository skill](.agents/skills/wang-archive/SKILL.md) before changing or consuming this library. It contains exact API routing, known bounds, source pin and targeted validation.
-- Follow Wang canonical `const` / `var`, `@Test`, PascalCase names and exact import paths where the current compiler supports them.
+- Use Wang canonical `const` / `var`, `@Test`, PascalCase type/module/import/public API names and exact case-sensitive paths. Legacy aliases are rejected in normal builds. No nested type declarations.
 - Prefer local incremental checks; reuse the configured shared dependency cache. Keep logs, temporary fixtures and generated build data out of commits. Do not assume authority to contact an external service or push unrelated files.
 - Update the skill when public APIs, failure semantics, dependencies, or verification commands change.
+- This repository handles bounded in-memory archives only, never filesystem extraction or real passwords in tests. Preserve exact v3 dependency pins and use explicit `wang get --install ALIAS --commit FULL_COMMIT` for required missing objects. Do not move a reviewed pin implicitly.
 
 <!-- wang-cwang-policy:v2 -->
 ## Native dependency policy

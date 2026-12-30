@@ -1,7 +1,7 @@
 // Resource manifest and ZIP fixture validation for wang-archive.
 
-import wjson;
-import "lib.wang" as archive;
+import WangJson;
+import "Archive.wang" as Archive;
 
 pub class Validation {
     Ok: bool;
@@ -11,18 +11,18 @@ pub class Validation {
 }
 
 pub fn ManifestJson() -> string {
-    return r#"{"name":"wang-archive","version":"0.9.1","kind":"second-party","entry":"src/lib.wang","capabilities":["zip","zip64-read","zip64-write","zipcrypto-read","zip-aes-read","zip-aes-write","aes-128","aes-192","aes-256","stored","deflate-read","deflate-write","central-directory","crc32","xz","xz-container","xz-read","xz-write","zstd","zstd-container","zstd-read","zstd-write","brotli","brotli-container","brotli-read","brotli-write"]}"#;
+    return r#"{"name":"wang-archive","version":"0.10.0","kind":"second-party","entry":"src/Archive.wang","capabilities":["zip","zip64-read","zip64-write","zipcrypto-read","zip-aes-read","zip-aes-write","aes-128","aes-192","aes-256","stored","deflate-read","deflate-write","central-directory","crc32","xz","xz-container","xz-read","xz-write","zstd","zstd-container","zstd-read","zstd-write","brotli","brotli-container","brotli-read","brotli-write"]}"#;
 }
 
 pub fn ValidateManifest(text: string) -> Validation {
-    const d = wjson.Parse(text);
+    const d = WangJson.Parse(text);
     if (!d.Ok) { return Fail("invalid_json", 0, 0); }
-    if (wjson.KindOf(d.Root) != "object") { return Fail("not_object", 0, 0); }
-    if (wjson.AsString(wjson.Get(d.Root, "name")) != "wang-archive") { return Fail("name_mismatch", 0, 0); }
-    if (wjson.AsString(wjson.Get(d.Root, "kind")) != "second-party") { return Fail("bad_kind", 0, 0); }
-    if (wjson.AsString(wjson.Get(d.Root, "entry")) != "src/lib.wang") { return Fail("entry_mismatch", 0, 0); }
-    if (wjson.AsString(wjson.Get(d.Root, "version")) == "") { return Fail("missing_version", 0, 0); }
-    if (!wjson.HasKey(d.Root, "capabilities")) { return Fail("missing_capabilities", 0, 0); }
+    if (WangJson.KindOf(d.Root) != "object") { return Fail("not_object", 0, 0); }
+    if (WangJson.AsString(WangJson.Get(d.Root, "name")) != "wang-archive") { return Fail("name_mismatch", 0, 0); }
+    if (WangJson.AsString(WangJson.Get(d.Root, "kind")) != "second-party") { return Fail("bad_kind", 0, 0); }
+    if (WangJson.AsString(WangJson.Get(d.Root, "entry")) != "src/Archive.wang") { return Fail("entry_mismatch", 0, 0); }
+    if (WangJson.AsString(WangJson.Get(d.Root, "version")) == "") { return Fail("missing_version", 0, 0); }
+    if (!WangJson.HasKey(d.Root, "capabilities")) { return Fail("missing_capabilities", 0, 0); }
     return new Validation { Ok: true, Error: "", Entries: 0, DeflateEntries: 0 };
 }
 
@@ -33,7 +33,7 @@ fn Fail(error: string, entries: int32, deflateEntries: int32) -> Validation {
 pub fn ValidateZip(hex: string) -> Validation {
     const h: string = hex.Trim();
     if (h == "") { return Fail("empty", 0, 0); }
-    const z = archive.Parse(h);
+    const z = Archive.Parse(h);
     if (!z.Ok) { return Fail(z.Error, 0, 0); }
     var deflateCount: int32 = 0;
     var i: int32 = 0;

@@ -2,47 +2,32 @@
 
 English | [简体中文](README-CN.md)
 
-ZIP/ZIP64 archive reader/writer for **stored (method 0)** and **DEFLATE (method 8)** entries, with legacy ZipCrypto decryption, **WinZip AES-128/192/256 (AE-2) read/write** and CRC32.
+Pure Wang bounded in-memory archive/container codecs. The canonical module alias is `Archive`, entry `src/Archive.wang`, distribution `wang-archive` 0.10.0. Import exact named dependencies and preserve the reviewed lock; no external C toolchain is needed (`CWANG=0`).
 
-## APIs
+## Supported operations
 
-- `NewZip` / `AddStored` / `AddDeflated` / `Build` create ZIP local headers, central directory and EOCD. `AddDeflated` uses deterministic fixed-Huffman DEFLATE. `Build` emits ZIP64 records automatically when entry count, offsets, compressed size, or uncompressed size cross classic limits; `EnableZip64` forces ZIP64 metadata for small archives and tooling tests.
-- `Parse` reads EOCD, ZIP64 locator/record and central-directory ZIP64 extras, locates local data through local headers, validates sizes/CRC32, and decompresses method-8 entries with [`wang-deflate`](https://github.com/neko233-com/wang-deflate).
-- `AddAesStored(password, name, dataHash, strength)` / `AddAesDeflated(password, name, dataHash, strength)` write WinZip AES AE-2 entries (strength 1/2/3 = AES-128/192/256, PBKDF2-HMAC-SHA1 1000 iterations, AES-CTR little-endian counter, 10-byte HMAC-SHA1).
-- `ParseWithPassword(hex, password)` decrypts both legacy ZipCrypto entries and WinZip AES AE-1/AE-2 entries, verifying password verifier, HMAC-SHA1 authentication code, sizes and CRC32.
-- `Find` returns an entry's decoded data hex by name.
-- `Crc32` computes the ZIP CRC32 check value over hex bytes.
-- `src/Resources.wang` validates the embedded manifest and ZIP fixtures.
+- ZIP/ZIP64: `NewZip`, `AddStored`, `AddDeflated`, `EnableZip64`, `Build`; regular-file entries only. `Parse` / `ParseWithPassword` / `ParseLimited(hex,password,maxOutput,maxEntries)` verify central/local header ranges, ZIP64 metadata, valid UTF-8 relative file names, exact data descriptor when present, plaintext sizes, CRC32 or WinZip AES authentication. Legacy ZipCrypto read-only is weak recovery compatibility, not recommended security. `AddAesStored(z,name,dataHex,password,strength,saltHex)` and `AddAesDeflated(...)` use existing WinZip AES AE-2. Empty salt requests secure random bytes; explicit salt is only for deterministic interoperability tests. No crypto audit or protection of secrets in memory is claimed. `Find` returns hex, which is ambiguous for missing vs empty; inspect entries and `Ok` if distinction matters.
+- XZ: `XzCompress`, `XzDecompressResult`, `XzDecompressLimited` read/write the raw LZMA2 chunk container, not entropy-compressed LZMA2. Single stream, no-check or CRC32 block check; stream/block header CRC, exact index records/padding/CRC and footer CRC are checked. Other filters/checks and compressed chunks fail closed.
+- Zstandard: `ZstdCompress`, `ZstdDecompressResult`, `ZstdDecompressLimited` support one raw/RLE frame; optional content checksum verified as low 32 bits of XXH64 seed zero, no dictionary, no entropy-compressed blocks, no concatenated frames. No full Zstd engine claim.
+- Brotli: `BrotliCompress`, `BrotliDecompressResult`, `BrotliDecompressLimited` use uncompressed meta-blocks followed by final empty block, strict byte padding and no trailing bytes. Compressed or unsupported extended-window/meta block formats fail closed.
+- `Crc32` delegates to the checked CRC package (`-1` for malformed hex). `Resources` validates the embedded manifest and bounded ZIP fixture model.
 
-### XZ container
+## Bounds and compatibility
 
-`XzIsXz(hex)`, `XzCompress(dataHex)`, `XzDecompress(hex)` and `XzDecompressResult(hex)` read/write the `.xz` stream container (stream header, block header, index, footer, CRCs). The encoder emits valid `.xz` files using **LZMA2 uncompressed chunks** (no entropy compression), verified against Python liblzma. The decoder supports uncompressed LZMA2 chunks and returns `compressed_lzma2_chunk_unsupported` for compressed LZMA2 chunks. `tests/resources/xz_sample.xz.hex` holds a 1500-byte sample validated by liblzma.
+This is an in-memory byte/hex API, not a filesystem extractor, large-stream compressor or bomb-proof security sandbox. Default ZIP reader decoded aggregate and simple encoder input are at most 1 MiB; default ZIP count is 1024. At most 32 encrypted entries are admitted to bound password-derivation work. Explicit `ParseLimited` accepts 0–8 MiB plaintext and 1–4096 entries; XZ/Zstd/Brotli limited readers admit 0–8 MiB plaintext. Input hex represents at most 8 MiB of bytes, with an even digit count and no whitespace (trim textual transport wrappers explicitly). ZIP writer checks 1 MiB aggregate data, at most 1024 entries and 4 MiB wire payload before building. It rejects unsafe/duplicate names, malformed hex, non-regular attributes and contradictory metadata; no path is opened. Use the `Add*` methods rather than fabricating `Entry` values; `Build` preflights shape/size and CRC, not the authenticity of manually edited ciphertext. It returns `""` and sets `Ok=false` on detected invalid state; failed parser returns empty entry list and no partial plaintext. ZIP64 is explicit using `EnableZip64` to choose ZIP64 metadata on bounded archives, not proof of multi-gigabyte support. Directory entries, split/spanned archives, symlinks, extraction, streaming output, and full entropy-coded XZ/Zstd/Brotli are unsupported. For safe reading inspect result `Ok` and `Error`; legacy string-only decoder helpers retain ambiguous empty sentinel.
 
-### Zstd frame container
+## Verify locally
 
-`ZstdIsZstd(hex)`, `ZstdCompress(dataHex)`, `ZstdDecompress(hex)` and `ZstdDecompressResult(hex)` read/write Zstandard frames. The encoder emits valid frames using **raw and RLE blocks** (verified against the `zstd` CLI). The decoder handles raw/RLE blocks and skips the optional content checksum; entropy-compressed blocks return `compressed_zstd_block_unsupported`. `tests/resources/zstd_sample.zst.hex` is a `zstd` CLI-produced fixture.
-
-### Brotli stream container
-
-`BrotliIsBrotli(hex)`, `BrotliCompress(dataHex)`, `BrotliDecompress(hex)` and `BrotliDecompressResult(hex)` read/write RFC 7932 streams built from **uncompressed meta-blocks** (verified with the `brotli` CLI). Compressed meta-blocks return `compressed_meta_block_unsupported`. `tests/resources/brotli_sample.br.hex` is a `brotli` CLI fixture.
-
-## Scope
-
-XZ compression is container-only (no LZMA2 range coder/dictionary compression); Zstd is a raw/RLE frame container without FSE/Huffman-compressed blocks.
-
-DEFLATE writing uses a deterministic greedy LZ77 + fixed-Huffman encoder rather than an optimal-ratio/dynamic-Huffman compressor. ZipCrypto decryption is provided for legacy archive recovery; ZipCrypto is weak and encrypted writing is intentionally not exposed. WinZip AES AE-2 writing and AE-1/AE-2 reading are supported; split/spanned archives, ZIP modifications after build, and data-descriptor streaming output are not implemented. Directory entries with zero uncompressed size are accepted.
-
-Default resources live in `src/resources/`; test-only ZIP fixtures live in `tests/resources/`.
-
-## Test
-
-```bash
-wang test tests/Archive.test.wang
-wang test tests/Resources.test.wang
-wang test --native tests/Archive.test.wang
-wang test --native tests/Resources.test.wang
+```sh
+CWANG=0 wang check --ownership .
+CWANG=0 wang test --strict --jobs 1 . zip_bounded_paths_and_output_transaction --exact
+CWANG=0 wang test --strict --jobs 1 . raw_container_integrity_and_output_limits --exact
 ```
 
-## License
+Use the exact reviewed current lock and `wang get --install ALIAS --commit FULL_COMMIT` to provision any missing exact source object; never automatically move branch tips. Existing test assets remain tiny synthetic interoperability fixtures. No native or cross-platform proof is implied by source/VM checks.
+
+## Scoped verification receipt
+
+Mac source/VM with stock0 Wang 1.0.11 candidate `c2046ad7fb3379e1064d6d570e99e9eaf703db36ca618f43687f6863025a7278`: strict ownership zero (11 modules / 247 functions / 24 structs); 21 distinct affected tests passed across the staged changes. Final changed-format gates include malformed ASCII/Unicode/whitespace, exact 70,000-byte two-meta-block Brotli sample (1.810 s), six independent libzstd 1.6.0 raw-frame checksum references, XZ CRC32/no-check index and footer, ZIP64 descriptor/local-header/size/path rejection, WinZip AES128/192/256 existing ciphertext fixtures, and a tiny AES128 writer/read roundtrip. Two older expensive aggregate AES tests remain available but were not repeated; no new full-matrix native/platform, entropy-codec or cryptographic audit claim. Exact lock SHA256 `2e31ad936c38dbc90a0150ee300c363fd67feeaacd9c2f2b646a2f02b28193de`.
 
 MIT.

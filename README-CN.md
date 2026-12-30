@@ -2,47 +2,32 @@
 
 [English](README.md) | 简体中文
 
-支持 **stored（method 0）**、**DEFLATE（method 8）**、ZIP64 结构、传统 ZipCrypto 解密与 **WinZip AES-128/192/256（AE-2）读写**的 ZIP 库，并提供 CRC32。
+纯 Wang 的有界内存归档和容器编解码库。代码模块名 `Archive`，入口 `src/Archive.wang`，发行包名 `wang-archive` 0.10.0。使用精确依赖锁，默认 `CWANG=0`，不依赖用户安装的 C 工具链。
 
-## API
+## 支持范围
 
-- `NewZip` / `AddStored` / `AddDeflated` / `Build`：生成 ZIP local header、central directory 和 EOCD；`AddDeflated` 使用确定性 fixed-Huffman DEFLATE。条目数、偏移、压缩前/后大小超过经典 ZIP 限制时自动生成 ZIP64；`EnableZip64` 可对小归档强制启用 ZIP64 元数据，便于工具链验证。
-- `Parse`：读取 EOCD、ZIP64 locator/record 与 central directory ZIP64 extra，通过 local header 定位数据，校验长度与 CRC32，并使用 [`wang-deflate`](https://github.com/neko233-com/wang-deflate) 解压 method 8。
-- `AddAesStored(password, name, dataHash, strength)` / `AddAesDeflated(password, name, dataHash, strength)`：写出 WinZip AES AE-2 条目（strength 1/2/3 对应 AES-128/192/256，PBKDF2-HMAC-SHA1 1000 次，AES-CTR 小端计数器，10 字节 HMAC-SHA1）。
-- `ParseWithPassword(hex, password)`：支持传统 ZipCrypto 与 WinZip AES AE-1/AE-2 解密，校验口令验证值、HMAC-SHA1 认证码、长度与 CRC32。
-- `Find`：按名称返回条目解压后的 hex 数据。
-- `Crc32`：按 hex 字节计算 ZIP CRC32。
-- `src/Resources.wang`：校验内置清单和 ZIP 测试夹具。
+- ZIP/ZIP64：`NewZip`、`AddStored`、`AddDeflated`、`EnableZip64`、`Build`；只处理常规文件条目。`Parse`、`ParseWithPassword`、`ParseLimited(hex,password,maxOutput,maxEntries)` 校验中央目录、本地头、ZIP64 元数据、UTF-8 相对路径、data descriptor、长度和 CRC32，或 WinZip AES 认证值。仅保留旧 ZipCrypto 读取用于旧包恢复，不推荐用于安全保护。`AddAesStored(z,name,dataHex,password,strength,saltHex)` / `AddAesDeflated(...)` 使用现有 WinZip AES AE-2；空盐值请求安全随机数，显式盐值只用于确定性互操作测试。没有密码学审计或内存秘密保护承诺。`Find` 的空结果无法区分不存在和空条目，应检查 `Ok` 和条目列表。
+- XZ：`XzCompress`、`XzDecompressResult`、`XzDecompressLimited` 支持单流的未压缩 LZMA2 chunk 容器，不支持熵编码压缩。支持无块校验与 CRC32 块校验；核对流头、块头、准确索引记录、填充、索引与 footer 的 CRC。其他过滤器、校验方式和压缩 chunk 明确拒绝。
+- Zstandard：`ZstdCompress`、`ZstdDecompressResult`、`ZstdDecompressLimited` 支持单 raw/RLE 帧，可选 content checksum 按 XXH64 seed zero 低 32 位校验；不支持字典、熵编码压缩块或拼接帧。
+- Brotli：`BrotliCompress`、`BrotliDecompressResult`、`BrotliDecompressLimited` 支持未压缩 meta-block 与空结束块，检查填充和尾部字节；不支持压缩块及其他未实现的窗口/元数据形式。
+- `Crc32` 复用校验后的 CRC 库，非法 hex 返回 `-1`。`Resources` 校验内置清单和小型归档模型。
 
-### XZ 容器
+## 明确边界
 
-`XzIsXz(hex)`、`XzCompress(dataHex)`、`XzDecompress(hex)`、`XzDecompressResult(hex)` 支持 `.xz` 流容器（stream header、block header、index、footer、CRC）。编码端使用 **LZMA2 未压缩 chunk** 生成合法 `.xz` 文件（不做熵编码压缩），已通过 Python liblzma 校验；解码端支持未压缩 LZMA2 chunk，遇到压缩 chunk 返回 `compressed_lzma2_chunk_unsupported`。`tests/resources/xz_sample.xz.hex` 为经 liblzma 验证的 1500 字节样本。
+当前是内存 hex/字节 API，不是文件系统解包器、大文件流式压缩器或安全沙箱。默认 ZIP 解码总量和简单编码输入最多 1 MiB，默认 ZIP 条目数 1024；加密条目最多 32 个，限制口令派生工作量。显式 `ParseLimited` 支持 0–8 MiB 明文和 1–4096 条目；XZ/Zstd/Brotli 的限额解码 API 支持 0–8 MiB 明文。输入 hex 最多表示 8 MiB 字节，必须是偶数个十六进制字符，不允许空白；文本传输包装需自行 Trim。ZIP 写入再次检查总数据 1 MiB、1024 条目、wire 数据 4 MiB，拒绝危险路径、重复名称、非法 hex、非常规文件属性和矛盾元数据。不会打开任何文件路径。应使用 `Add*` 方法，不要自行构造或修改 `Entry`；`Build` 检查结构、尺寸和 CRC，不认证手动修改的密文。检测到无效结构时返回空串并设置 `Ok=false`，解析失败不会返回部分明文或条目。`EnableZip64` 仅证明小归档的 ZIP64 元数据，不代表多 GB 支持。目录条目、分卷、链接、解包、流式输出及 XZ/Zstd/Brotli 完整熵编码不支持。读取时检查 `Ok` 和 `Error`，旧字符串返回 API 的空值存在歧义。
 
-### Zstd 帧容器
+## 本地验证
 
-`ZstdIsZstd(hex)`、`ZstdCompress(dataHex)`、`ZstdDecompress(hex)`、`ZstdDecompressResult(hex)` 支持 Zstandard 帧。编码端使用 **raw 与 RLE block** 生成合法帧（已用 `zstd` CLI 验证）；解码端支持 raw/RLE block 并跳过可选 content checksum，遇到熵编码压缩 block 返回 `compressed_zstd_block_unsupported`。`tests/resources/zstd_sample.zst.hex` 为 `zstd` CLI 生成夹具。
-
-### Brotli 流容器
-
-`BrotliIsBrotli(hex)`、`BrotliCompress(dataHex)`、`BrotliDecompress(hex)`、`BrotliDecompressResult(hex)` 支持 RFC 7932 流的 **uncompressed meta-block** 读写（已用 `brotli` CLI 验证）；压缩 meta-block 返回 `compressed_meta_block_unsupported`。`tests/resources/brotli_sample.br.hex` 为 `brotli` CLI 夹具。
-
-## 边界
-
-XZ 目前仅为容器层，不含 LZMA2 区间编码器/字典压缩；Zstd 仅为 raw/RLE 帧容器，不含 FSE/Huffman 压缩块。
-
-DEFLATE 写入采用确定性 greedy LZ77 + fixed-Huffman，不是动态 Huffman/最优压缩率实现。传统 ZipCrypto 仅提供**解密**用于旧包恢复；该算法本身较弱，因此不提供加密写出。WinZip AES AE-2 写出与 AE-1/AE-2 读取已支持；分卷、构建后归档修改和 data descriptor 流式输出尚未实现。长度为 0 的目录条目允许存在。
-
-默认资源位于 `src/resources/`；仅测试使用的 ZIP 夹具位于 `tests/resources/`。
-
-## 测试
-
-```bash
-wang test tests/Archive.test.wang
-wang test tests/Resources.test.wang
-wang test --native tests/Archive.test.wang
-wang test --native tests/Resources.test.wang
+```sh
+CWANG=0 wang check --ownership .
+CWANG=0 wang test --strict --jobs 1 . zip_bounded_paths_and_output_transaction --exact
+CWANG=0 wang test --strict --jobs 1 . raw_container_integrity_and_output_limits --exact
 ```
 
-## 许可证
+精确锁定公开 Git 依赖；缺少对象时使用 `wang get --install ALIAS --commit FULL_COMMIT`，不要自动更新分支。现有测试资源是小型互操作夹具。源码/VM 通过不代表原生或全平台已验证。
+
+## 本阶段实际验证
+
+Mac stock0 Wang 1.0.11 候选编译器 `c2046ad7fb3379e1064d6d570e99e9eaf703db36ca618f43687f6863025a7278`：严格所有权 0 诊断（11 模块 / 247 函数 / 24 结构），分阶段实际通过 21 个不同受影响测试。最终变更覆盖非法 ASCII/Unicode/空白、70,000 字节双 meta-block Brotli（1.810 秒）、6 个独立 libzstd 1.6.0 raw 帧校验值、XZ CRC32/无校验块与索引 footer、ZIP64 descriptor/local header/尺寸/路径拒绝、AES128/192/256 现有密文夹具及小型 AES128 写读往返。保留另两个昂贵的旧 AES 聚合测试但不重复运行；不代表原生、全平台、完整熵编码或密码学审计。精确锁 SHA256 `2e31ad936c38dbc90a0150ee300c363fd67feeaacd9c2f2b646a2f02b28193de`。
 
 MIT。

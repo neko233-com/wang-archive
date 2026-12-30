@@ -1,8 +1,11 @@
 // wang-archive — ZIP/ZIP64 reader and writer with stored/DEFLATE, ZipCrypto and WinZip AES (AE-2), built on wang-bytes/wang-deflate/wang-crypto.
 
-import bytes;
-import deflate;
-import crypto;
+import ByteCodec;
+import "HexInput.wang" as HexInput;
+import Deflate;
+import WangCrypto;
+import Utf8;
+import Crc;
 
 pub class Entry {
     Name: string;
@@ -29,7 +32,7 @@ pub class Zip {
     fn EnableZip64() { self.Zip64 = true; }
 
     fn AddStored(name: string, dataHex: string) -> bool {
-        if (name == "") { return false; }
+        if (!CanAdd(self.Entries, name, dataHex)) { return false; }
         const crc: int64 = Crc32(dataHex);
         const normalized: string = dataHex.ToLower();
         self.Entries.Push(new Entry {
@@ -50,9 +53,9 @@ pub class Zip {
     }
 
     fn AddDeflated(name: string, dataHex: string) -> bool {
-        if (name == "") { return false; }
+        if (!CanAdd(self.Entries, name, dataHex)) { return false; }
         const normalized: string = dataHex.ToLower();
-        const packed = deflate.CompressRaw(normalized);
+        const packed = Deflate.CompressRaw(normalized);
         if (!packed.Ok) { return false; }
         const crc: int64 = Crc32(normalized);
         self.Entries.Push(new Entry {
@@ -73,30 +76,30 @@ pub class Zip {
     }
 
     fn AddAesEntry(name: string, dataHex: string, password: string, strength: int32, actualMethod: int32, saltHex: string) -> bool {
-        if (name == "" || password == "") { return false; }
+        if (!CanAdd(self.Entries, name, dataHex) || password == "" || password.Len() > 1024 || EncryptedCount(self.Entries) >= 32) { return false; }
         const keyBytes: int64 = AesKeyBytes(strength);
         if (keyBytes == 0) { return false; }
         const saltBytes: int64 = keyBytes / 2;
         var salt: string = saltHex.ToLower();
-        if (salt == "") { salt = crypto.RandomHex(saltBytes); }
-        if (salt.Len() != saltBytes * 2) { return false; }
+        if (salt == "") { salt = WangCrypto.RandomHex(saltBytes); }
+        if (salt.Len() != saltBytes * 2 || !HexInput.Valid(salt)) { return false; }
         const normalized: string = dataHex.ToLower();
         var compressed: string = normalized;
         if (actualMethod == 8) {
-            const packed = deflate.CompressRaw(normalized);
+            const packed = Deflate.CompressRaw(normalized);
             if (!packed.Ok) { return false; }
             compressed = packed.Hex;
         } else if (actualMethod != 0) {
             return false;
         }
-        const dk: string = crypto.Pbkdf2Sha1Hex(Crypto.HexEncode(password), salt, 1000, keyBytes * 2 + 2);
+        const dk: string = WangCrypto.Pbkdf2Sha1Hex(Crypto.HexEncode(password), salt, 1000, keyBytes * 2 + 2);
         if (dk.Len() != (keyBytes * 2 + 2) * 2) { return false; }
         const encKey: string = dk.Substr(0, (keyBytes * 2) as int32);
         const authKey: string = dk.Substr((keyBytes * 2) as int32, (keyBytes * 2) as int32);
         const verifier: string = dk.Substr((keyBytes * 4) as int32, 4);
-        const cipherHex: string = crypto.AesCtrLeHex(encKey, 1, compressed);
+        const cipherHex: string = WangCrypto.AesCtrLeHex(encKey, 1, compressed);
         if (compressed != "" && cipherHex == "") { return false; }
-        const auth: string = crypto.HmacSha1Hex(authKey, cipherHex).Substr(0, 20);
+        const auth: string = WangCrypto.HmacSha1Hex(authKey, cipherHex).Substr(0, 20);
         const wire: string = salt + verifier + cipherHex + auth;
         self.Entries.Push(new Entry {
             Name: name,
@@ -116,19 +119,20 @@ pub class Zip {
     }
 
     fn Build() -> string {
-        const zipLimit: int64 = 4294967295;
-        var estimatedLocalBytes: int64 = 0;
+        // Entries is public for introspection; validate it again before generating output.
+        if (self.Entries.Len() > 1024 || EncryptedCount(self.Entries) > 32) { self.Ok = false; self.Error = "entry_limit"; self.Hex = ""; return ""; }
+        var total: int64 = 0; var wireTotal: int64 = 0;
         var i: int32 = 0;
         while (i < self.Entries.Len()) {
-            const probe: Entry = self.Entries.Get(i);
-            const probeNameLen: int64 = Crypto.HexEncode(probe.Name).Len() / 2;
-            if (probe.Size >= zipLimit || probe.CompressedSize >= zipLimit || estimatedLocalBytes >= zipLimit) {
-                self.Zip64 = true;
-            }
-            estimatedLocalBytes += 30 + probeNameLen + probe.WireHex.Len() / 2;
-            i += 1;
+            const e = self.Entries.Get(i);
+            if (!SafeName(e.Name) || e.Size < 0 || e.Size > 1048576-total || e.CompressedSize < 0 || e.CompressedSize > 4194304-wireTotal || e.DataHex.Len() != e.Size*2 || e.WireHex.Len() != e.CompressedSize*2 || !HexInput.Valid(e.DataHex) || !HexInput.Valid(e.WireHex) || Crc32(e.DataHex) != e.Crc32 || (e.Method != 0 && e.Method != 8) || (e.Encrypted && !e.AesEncrypted)) { self.Ok=false; self.Error="invalid_entry"; self.Hex=""; return ""; }
+            if (e.AesEncrypted && (!e.Encrypted || e.AesVersion != 2 || e.AesStrength < 1 || e.AesStrength > 3 || e.AesMethod != e.Method || e.CompressedSize < AesKeyBytes(e.AesStrength)/2+12)) { self.Ok=false; self.Error="invalid_aes_entry"; self.Hex=""; return ""; }
+            if (!e.Encrypted && e.Method == 0 && e.WireHex != e.DataHex) { self.Ok=false; self.Error="invalid_stored_entry"; self.Hex=""; return ""; }
+            var previous: int32 = 0;
+            while (previous < i) { if (self.Entries.Get(previous).Name == e.Name) { self.Ok=false; self.Error="duplicate_name"; self.Hex=""; return ""; } previous += 1; }
+            total += e.Size; wireTotal += e.CompressedSize; i += 1;
         }
-        if (self.Entries.Len() > 65535) { self.Zip64 = true; }
+        self.Ok = true; self.Error = "";
 
         var out: string = "";
         var central: string = "";
@@ -141,13 +145,13 @@ pub class Zip {
             var centralExtra: string = "";
             var versionNeeded: string = "1400";
             var versionMade: string = "1400";
-            var flagsHex: string = "0000";
+            var flagsHex: string = "0008";
             var wireMethod: int64 = e.Method as int64;
             var crcField: int64 = e.Crc32;
             if (e.AesEncrypted) {
                 versionNeeded = "3300";
                 versionMade = "3303";
-                flagsHex = "0100";
+                flagsHex = "0108";
                 wireMethod = 99;
                 if (e.AesVersion >= 2) { crcField = 0; }
                 const aesExtra: string = AesExtra(e.AesStrength, e.AesMethod);
@@ -185,7 +189,7 @@ pub class Zip {
     }
 }
 
-fn ByteHex(v: int64) -> string { return bytes.HexByte(v); }
+fn ByteHex(v: int64) -> string { return ByteCodec.HexByte(v); }
 
 fn Xor32(a: int64, b: int64) -> int64 {
     var aa: int64 = a;
@@ -211,15 +215,38 @@ fn CrcUpdate(crc0: int64, b: int64) -> int64 {
     return crc;
 }
 
-pub fn Crc32(dataHex: string) -> int64 {
-    var crc: int64 = 4294967295;
-    var i: int64 = 0;
-    const n: int64 = dataHex.Len() / 2;
-    while (i < n) {
-        crc = CrcUpdate(crc, bytes.ByteAt(dataHex, i));
+pub fn Crc32(dataHex: string) -> int64 { return Crc.Crc32(dataHex); }
+
+// Hex entry containers are in-memory bounded, not a filesystem extractor.
+fn SafeName(name: string) -> bool {
+    if (name.Len() == 0 || name.Len() > 1024 || name.StartsWith("/") || name.EndsWith("/") || name.Contains("\\") || name.Contains(":")) { return false; }
+    const raw = Crypto.HexDecodeBytes(Crypto.HexEncode(name));
+    var i: int32 = 0;
+    while (i < raw.Len()) { if (raw[i] < 32 || raw[i] == 127) { return false; } i += 1; }
+    const parts = name.Split("/");
+    i = 0;
+    while (i < parts.Len()) { const part = parts.Get(i); if (part == "" || part == "." || part == "..") { return false; } i += 1; }
+    return true;
+}
+
+fn EncryptedCount(entries: List<Entry>) -> int32 { var count:int32=0;var i:int32=0;while(i<entries.Len()){if(entries.Get(i).Encrypted){count+=1;}i+=1;}return count; }
+
+fn CanAdd(entries: List<Entry>, name: string, dataHex: string) -> bool {
+    if (!SafeName(name) || dataHex.Len() > 2097152 || !HexInput.Valid(dataHex) || entries.Len() >= 1024) { return false; }
+    var total: int64 = dataHex.Len() / 2;
+    var i: int32 = 0;
+    while (i < entries.Len()) {
+        const entry = entries.Get(i);
+        if (entry.Name == name || entry.Size < 0 || entry.Size > 1048576 - total) { return false; }
+        total += entry.Size;
         i += 1;
     }
-    return Xor32(crc, 4294967295);
+    return true;
+}
+
+fn FailZip(error: string) -> Zip {
+    const empty: List<Entry> = List.New();
+    return new Zip { Entries: empty, Hex: "", Zip64: false, Ok: false, Error: error };
 }
 
 class ZipCrypto {
@@ -239,7 +266,7 @@ fn NewZipCrypto(password: string) -> ZipCrypto {
     const passwordHex: string = Crypto.HexEncode(password);
     var i: int64 = 0;
     while (i < passwordHex.Len() / 2) {
-        UpdateZipCrypto(cipher, bytes.ByteAt(passwordHex, i));
+        UpdateZipCrypto(cipher, ByteCodec.ByteAt(passwordHex, i));
         i += 1;
     }
     return cipher;
@@ -260,22 +287,25 @@ fn DecryptZipCrypto(c: ZipCrypto, encryptedHex: string, startByte: int64, byteCo
     var out: string = "";
     var i: int64 = 0;
     while (i < byteCount) {
-        const encryptedByte: int64 = bytes.ByteAt(encryptedHex, startByte + i);
+        const encryptedByte: int64 = ByteCodec.ByteAt(encryptedHex, startByte + i);
         const plainByte: int64 = Xor32(encryptedByte, ZipCryptoStreamByte(c));
         UpdateZipCrypto(c, plainByte);
-        out += bytes.HexByte(plainByte);
+        out += ByteCodec.HexByte(plainByte);
         i += 1;
     }
     return out;
 }
 
-fn U16LE(v: int64) -> string { return bytes.WriteU16LE(v); }
-fn U32LE(v: int64) -> string { return bytes.WriteU32LE(v); }
+fn U16LE(v: int64) -> string { return ByteCodec.WriteU16LE(v); }
+fn U32LE(v: int64) -> string { return ByteCodec.WriteU32LE(v); }
 fn U64LE(v: int64) -> string { return U32LE(v % 4294967296) + U32LE(v / 4294967296); }
-fn ReadU16(hex: string, bytePos: int64) -> int64 { return bytes.ReadU16LE(hex, bytePos); }
-fn ReadU32(hex: string, bytePos: int64) -> int64 { return bytes.ReadU32LE(hex, bytePos); }
+fn ReadU16(hex: string, bytePos: int64) -> int64 { return ByteCodec.ReadU16LE(hex, bytePos); }
+fn ReadU32(hex: string, bytePos: int64) -> int64 { return ByteCodec.ReadU32LE(hex, bytePos); }
 fn ReadU64(hex: string, bytePos: int64) -> int64 {
-    return ReadU32(hex, bytePos) + ReadU32(hex, bytePos + 4) * 4294967296;
+    if (bytePos < 0 || bytePos > hex.Len() / 2 - 8) { return -1; }
+    const high = ReadU32(hex, bytePos + 4);
+    if (high >= 2147483648) { return -1; }
+    return ReadU32(hex, bytePos) + high * 4294967296;
 }
 
 pub fn NewZip() -> Zip {
@@ -327,49 +357,66 @@ pub fn Parse(hex: string) -> Zip {
 
 // ParseWithPassword decrypts legacy ZipCrypto and WinZip AES (AE-1/AE-2) entries.
 pub fn ParseWithPassword(hex: string, password: string) -> Zip {
+    return ParseLimited(hex, password, 1048576, 1024);
+}
+
+// Explicit bounded aggregate plaintext limit (0..8 MiB) and entry count (1..4096).
+pub fn ParseLimited(hex: string, password: string, maxOutput: int32, maxEntries: int32) -> Zip {
+    if (maxOutput < 0 || maxOutput > 8388608 || maxEntries < 1 || maxEntries > 4096 || password.Len() > 1024) { return FailZip("invalid_limit"); }
+    if (hex.Len() > 16777216) { return FailZip("input_limit"); }
+    if (!HexInput.Valid(hex)) { return FailZip("invalid_hex"); }
     const entries: List<Entry> = List.New();
     const h: string = hex.ToLower();
     const totalBytes: int64 = h.Len() / 2;
     if (totalBytes < 22) {
-        return new Zip { Entries: entries, Hex: "", Zip64: false, Ok: false, Error: "truncated_zip" };
+        return FailZip("truncated_zip");
     }
 
     // Locate EOCD by scanning backwards so an archive comment is tolerated.
     var eocd: int64 = -1;
     var scan: int64 = totalBytes - 22;
-    while (scan >= 0) {
-        if (bytes.SliceBytes(h, scan, 4) == "504b0506") {
+    while (scan >= 0 && totalBytes - 22 - scan <= 65535) {
+        if (ByteCodec.SliceBytes(h, scan, 4) == "504b0506" && ReadU16(h, scan + 20) == totalBytes - scan - 22) {
             eocd = scan;
             break;
         }
         scan -= 1;
     }
     if (eocd < 0) {
-        return new Zip { Entries: entries, Hex: "", Zip64: false, Ok: false, Error: "not_zip" };
+        return FailZip("not_zip");
     }
 
+    if (ReadU16(h,eocd+4) != 0 || ReadU16(h,eocd+6) != 0 || ReadU16(h,eocd+8) != ReadU16(h,eocd+10)) { return FailZip("multi_disk_unsupported"); }
+    var centralEnd: int64 = eocd;
+    var wasZip64: bool = false;
     var count: int64 = ReadU16(h, eocd + 10);
     var cdSize: int64 = ReadU32(h, eocd + 12);
     var cdOffset: int64 = ReadU32(h, eocd + 16);
 
     // ZIP64 locator sits immediately before EOCD; the EOCD may still have a comment after it.
-    if (eocd >= 20 && bytes.SliceBytes(h, eocd - 20, 4) == "504b0607") {
+    if (eocd >= 20 && ByteCodec.SliceBytes(h, eocd - 20, 4) == "504b0607") {
         const z64Eocd: int64 = ReadU64(h, eocd - 20 + 8);
-        if (bytes.SliceBytes(h, z64Eocd, 4) != "504b0606") {
-            return new Zip { Entries: entries, Hex: "", Zip64: false, Ok: false, Error: "bad_zip64_eocd" };
+        if (z64Eocd < 0 || z64Eocd > eocd - 20 - 56 || ReadU32(h,eocd-16) != 0 || ReadU32(h,eocd-4) != 1 || ByteCodec.SliceBytes(h, z64Eocd, 4) != "504b0606") {
+            return FailZip("bad_zip64_eocd");
         }
+        const recordBytes = ReadU64(h,z64Eocd+4);
+        if (recordBytes < 44 || recordBytes != eocd-20-z64Eocd-12 || ReadU32(h,z64Eocd+16) != 0 || ReadU32(h,z64Eocd+20) != 0 || ReadU64(h,z64Eocd+24) != ReadU64(h,z64Eocd+32)) { return FailZip("bad_zip64_eocd"); }
+        wasZip64 = true; centralEnd = z64Eocd;
         count = ReadU64(h, z64Eocd + 32);
         cdSize = ReadU64(h, z64Eocd + 40);
         cdOffset = ReadU64(h, z64Eocd + 48);
     } else if (count == 65535 || cdSize == 4294967295 || cdOffset == 4294967295) {
-        return new Zip { Entries: entries, Hex: "", Zip64: false, Ok: false, Error: "zip64_locator_missing" };
+        return FailZip("zip64_locator_missing");
     }
 
+    if (count < 0 || count > maxEntries || cdOffset < 0 || cdSize < 0 || cdOffset > centralEnd || cdSize != centralEnd - cdOffset || count > cdSize / 46) { return FailZip("central_directory_limit"); }
+    var outputBytes: int64 = 0; var encryptedCount: int32 = 0;
+    const starts: List<int64> = List.New(); const ends: List<int64> = List.New();
     var p: int64 = cdOffset;
     var i: int64 = 0;
     while (i < count) {
-        if (p + 46 > totalBytes || bytes.SliceBytes(h, p, 4) != "504b0102") {
-            return new Zip { Entries: entries, Hex: "", Zip64: false, Ok: false, Error: "bad_central_directory" };
+        if (p > centralEnd - 46 || ByteCodec.SliceBytes(h, p, 4) != "504b0102") {
+            return FailZip("bad_central_directory");
         }
         const flags: int64 = ReadU16(h, p + 8);
         const method: int64 = ReadU16(h, p + 10);
@@ -382,11 +429,16 @@ pub fn ParseWithPassword(hex: string, password: string) -> Zip {
         const commentLen: int64 = ReadU16(h, p + 32);
         var localOffset: int64 = ReadU32(h, p + 42);
 
+        if ((flags / 16) % 128 != 0 || flags >= 4096 || ReadU16(h,p+34) != 0 || nameLen == 0 || nameLen > 1024 || nameLen + extraLen + commentLen > centralEnd-p-46) { return FailZip("bad_central_fields"); }
+        // This API exposes in-memory regular-file bytes, not symbolic links or device entries.
+        if (ByteCodec.ByteAt(h,p+5)==3) { const kind=ReadU32(h,p+38)/268435456; if (kind!=0 && kind!=8) { return FailZip("non_regular_entry"); } }
+        if ((ByteCodec.ByteAt(h,p+38)/16)%2==1) { return FailZip("non_regular_entry"); }
         // Parse ZIP64 extra field (0x0001). Fields appear only when classic header is 0xffffffff,
         // in uncompressed-size, compressed-size, local-offset, disk order.
         const extraStart: int64 = p + 46 + nameLen;
         var extraPos: int64 = 0;
         var aesExtraFound: bool = false;
+        var zip64ExtraFound: bool = false;
         var aesVersion: int64 = 0;
         var aesStrength: int64 = 0;
         var aesActualMethod: int64 = 0;
@@ -394,108 +446,156 @@ pub fn ParseWithPassword(hex: string, password: string) -> Zip {
             const extraId: int64 = ReadU16(h, extraStart + extraPos);
             const fieldSize: int64 = ReadU16(h, extraStart + extraPos + 2);
             const dataPos: int64 = extraStart + extraPos + 4;
+            if (fieldSize > extraLen-extraPos-4) { return FailZip("truncated_extra"); }
             if (extraId == 39169) {
-                if (fieldSize < 7) {
-                    return new Zip { Entries: entries, Hex: "", Zip64: false, Ok: false, Error: "bad_aes_extra" };
+                if (aesExtraFound || fieldSize != 7) {
+                    return FailZip("bad_aes_extra");
                 }
-                if (bytes.SliceBytes(h, dataPos + 2, 2) != "4145") {
-                    return new Zip { Entries: entries, Hex: "", Zip64: false, Ok: false, Error: "bad_aes_vendor" };
+                if (ByteCodec.SliceBytes(h, dataPos + 2, 2) != "4145") {
+                    return FailZip("bad_aes_vendor");
                 }
                 aesExtraFound = true;
                 aesVersion = ReadU16(h, dataPos);
-                aesStrength = bytes.ByteAt(h, dataPos + 4);
+                aesStrength = ByteCodec.ByteAt(h, dataPos + 4);
                 aesActualMethod = ReadU16(h, dataPos + 5);
             }
             if (extraId == 1) {
+                if (zip64ExtraFound) { return FailZip("duplicate_zip64_extra"); }
+                zip64ExtraFound = true;
                 var cursor: int64 = dataPos;
-                if (uncompSize == 4294967295) { uncompSize = ReadU64(h, cursor); cursor += 8; }
-                if (compSize == 4294967295) { compSize = ReadU64(h, cursor); cursor += 8; }
-                if (localOffset == 4294967295) { localOffset = ReadU64(h, cursor); cursor += 8; }
+                if (uncompSize == 4294967295) { if (cursor > dataPos+fieldSize-8) { return FailZip("truncated_zip64_extra"); } uncompSize = ReadU64(h, cursor); cursor += 8; }
+                if (compSize == 4294967295) { if (cursor > dataPos+fieldSize-8) { return FailZip("truncated_zip64_extra"); } compSize = ReadU64(h, cursor); cursor += 8; }
+                if (localOffset == 4294967295) { if (cursor > dataPos+fieldSize-8) { return FailZip("truncated_zip64_extra"); } localOffset = ReadU64(h, cursor); cursor += 8; }
             }
             extraPos += 4 + fieldSize;
         }
 
-        const name: string = Crypto.HexDecode(bytes.SliceBytes(h, p + 46, nameLen));
-        if (localOffset + 30 > totalBytes || bytes.SliceBytes(h, localOffset, 4) != "504b0304") {
-            return new Zip { Entries: entries, Hex: "", Zip64: false, Ok: false, Error: "bad_local_header" };
+        if (extraPos != extraLen || uncompSize < 0 || uncompSize > maxOutput-outputBytes || compSize < 0 || compSize > cdOffset || localOffset < 0 || localOffset > cdOffset-30) { return FailZip("entry_limit"); }
+        const nameHex = ByteCodec.SliceBytes(h, p+46, nameLen);
+        if (!Utf8.valid(Crypto.HexDecodeBytes(nameHex))) { return FailZip("invalid_name_utf8"); }
+        const name: string = Crypto.HexDecode(nameHex);
+        if (!SafeName(name)) { return FailZip("unsafe_name"); }
+        var previous: int32 = 0;
+        while (previous < entries.Len()) { if (entries.Get(previous).Name == name) { return FailZip("duplicate_name"); } previous += 1; }
+        if (localOffset > cdOffset-30 || ByteCodec.SliceBytes(h, localOffset, 4) != "504b0304") {
+            return FailZip("bad_local_header");
         }
         const localNameLen: int64 = ReadU16(h, localOffset + 26);
         const localExtraLen: int64 = ReadU16(h, localOffset + 28);
         const dataStart: int64 = localOffset + 30 + localNameLen + localExtraLen;
-        if (dataStart + compSize > totalBytes) {
-            return new Zip { Entries: entries, Hex: "", Zip64: false, Ok: false, Error: "truncated_data" };
+        if (dataStart > cdOffset || compSize > cdOffset-dataStart || localNameLen != nameLen || ByteCodec.SliceBytes(h,localOffset+30,localNameLen) != nameHex || ReadU16(h,localOffset+6) != flags || ReadU16(h,localOffset+8) != method) {
+            return FailZip("truncated_data");
         }
+        // Local ZIP64 and AES metadata cannot contradict the checked central entry.
+        var localExtraPos: int64 = 0; var localZ64: bool = false; var localAes: bool = false;
+        const localExtraStart = localOffset+30+localNameLen;
+        while (localExtraPos+4 <= localExtraLen) {
+            const extraAt = localExtraStart+localExtraPos;
+            const kind = ReadU16(h,extraAt); const size = ReadU16(h,extraAt+2);
+            if (size > localExtraLen-localExtraPos-4) { return FailZip("truncated_local_extra"); }
+            if (kind == 1) {
+                if (localZ64) { return FailZip("duplicate_local_zip64"); } localZ64 = true;
+                var cursor = extraAt+4;
+                if (ReadU32(h,localOffset+22) == 4294967295) { if (cursor > extraAt+4+size-8) { return FailZip("truncated_local_zip64"); } const n = ReadU64(h,cursor); if (n != uncompSize && !((flags/8)%2==1 && n==0)) { return FailZip("local_size_mismatch"); } cursor += 8; }
+                if (ReadU32(h,localOffset+18) == 4294967295) { if (cursor > extraAt+4+size-8) { return FailZip("truncated_local_zip64"); } const n = ReadU64(h,cursor); if (n != compSize && !((flags/8)%2==1 && n==0)) { return FailZip("local_size_mismatch"); } }
+            } else if (kind == 39169) {
+                if (localAes || !aesExtraFound || size != 7 || ReadU16(h,extraAt+4)!=aesVersion || ByteCodec.SliceBytes(h,extraAt+6,2)!="4145" || ByteCodec.ByteAt(h,extraAt+8)!=aesStrength || ReadU16(h,extraAt+9)!=aesActualMethod) { return FailZip("local_aes_mismatch"); }
+                localAes=true;
+            }
+            localExtraPos += 4+size;
+        }
+        if (localExtraPos != localExtraLen || aesExtraFound != localAes || ((ReadU32(h,localOffset+18)==4294967295 || ReadU32(h,localOffset+22)==4294967295) && !localZ64)) { return FailZip("local_extra_mismatch"); }
+        var entryEnd: int64 = dataStart+compSize;
+        if ((flags / 8) % 2 == 1) {
+            var descriptor = entryEnd;
+            if (descriptor <= cdOffset-4 && ByteCodec.SliceBytes(h,descriptor,4) == "504b0708") { descriptor += 4; }
+            const wide = ReadU32(h,localOffset+18) == 4294967295 || ReadU32(h,localOffset+22) == 4294967295;
+            var descSize: int64 = 12; if (wide) { descSize = 20; }
+            if (descriptor > cdOffset-descSize || ReadU32(h,descriptor) != crc) { return FailZip("bad_descriptor"); }
+            if (wide) { if (ReadU64(h,descriptor+4) != compSize || ReadU64(h,descriptor+12) != uncompSize) { return FailZip("bad_descriptor"); } }
+            else if (ReadU32(h,descriptor+4) != compSize || ReadU32(h,descriptor+8) != uncompSize) { return FailZip("bad_descriptor"); }
+            entryEnd = descriptor+descSize;
+        } else {
+            const localComp = ReadU32(h,localOffset+18); const localSize = ReadU32(h,localOffset+22);
+            if (ReadU32(h,localOffset+14) != crc || (localComp != 4294967295 && localComp != compSize) || (localSize != 4294967295 && localSize != uncompSize)) { return FailZip("local_size_mismatch"); }
+        }
+        previous = 0;
+        while (previous < starts.Len()) { if (localOffset < ends.Get(previous) && starts.Get(previous) < entryEnd) { return FailZip("overlapping_entries"); } previous += 1; }
+        starts.Push(localOffset); ends.Push(entryEnd);
         const encrypted: bool = flags % 2 == 1;
         const isAes: bool = method == 99;
-        const wireHex: string = bytes.SliceBytes(h, dataStart, compSize);
+        if (encrypted || isAes) { encryptedCount+=1; if (encryptedCount>32) { return FailZip("encrypted_entry_limit"); } }
+        const wireHex: string = ByteCodec.SliceBytes(h, dataStart, compSize);
         var payloadHex: string = wireHex;
         var dataMethod: int64 = method;
         if (isAes) {
-            if (!aesExtraFound || aesStrength < 1 || aesStrength > 3) {
-                return new Zip { Entries: entries, Hex: "", Zip64: false, Ok: false, Error: "bad_aes_extra:" + name };
+            if (!encrypted || !aesExtraFound || aesStrength < 1 || aesStrength > 3 || (aesVersion != 1 && aesVersion != 2) || (aesVersion == 2 && crc != 0)) {
+                return FailZip("bad_aes_extra:" + name);
             }
             if (password == "") {
-                return new Zip { Entries: entries, Hex: "", Zip64: false, Ok: false, Error: "encrypted_zip_password_required:" + name };
+                return FailZip("encrypted_zip_password_required:" + name);
             }
             dataMethod = aesActualMethod;
             const keyBytes: int64 = AesKeyBytes(aesStrength as int32);
             const saltBytes: int64 = keyBytes / 2;
             if (compSize < saltBytes + 12) {
-                return new Zip { Entries: entries, Hex: "", Zip64: false, Ok: false, Error: "bad_aes_payload:" + name };
+                return FailZip("bad_aes_payload:" + name);
             }
-            const saltHex: string = bytes.SliceBytes(h, dataStart, saltBytes);
-            const verifierHex: string = bytes.SliceBytes(h, dataStart + saltBytes, 2);
+            const saltHex: string = ByteCodec.SliceBytes(h, dataStart, saltBytes);
+            const verifierHex: string = ByteCodec.SliceBytes(h, dataStart + saltBytes, 2);
             const cipherLen: int64 = compSize - saltBytes - 12;
-            const cipherHex: string = bytes.SliceBytes(h, dataStart + saltBytes + 2, cipherLen);
-            const authHex: string = bytes.SliceBytes(h, dataStart + saltBytes + 2 + cipherLen, 10);
-            const dk: string = crypto.Pbkdf2Sha1Hex(Crypto.HexEncode(password), saltHex, 1000, keyBytes * 2 + 2);
+            const cipherHex: string = ByteCodec.SliceBytes(h, dataStart + saltBytes + 2, cipherLen);
+            const authHex: string = ByteCodec.SliceBytes(h, dataStart + saltBytes + 2 + cipherLen, 10);
+            const dk: string = WangCrypto.Pbkdf2Sha1Hex(Crypto.HexEncode(password), saltHex, 1000, keyBytes * 2 + 2);
             const encKey: string = dk.Substr(0, (keyBytes * 2) as int32);
             const authKey: string = dk.Substr((keyBytes * 2) as int32, (keyBytes * 2) as int32);
+            if (dk.Len() != (keyBytes*2+2)*2) { return FailZip("bad_aes_key_derivation"); }
             const derivedVerifier: string = dk.Substr((keyBytes * 4) as int32, 4);
-            if (!crypto.EqualHex(derivedVerifier, verifierHex)) {
-                return new Zip { Entries: entries, Hex: "", Zip64: false, Ok: false, Error: "bad_password:" + name };
+            if (!WangCrypto.EqualHex(derivedVerifier, verifierHex)) {
+                return FailZip("bad_password:" + name);
             }
-            const expectedAuth: string = crypto.HmacSha1Hex(authKey, cipherHex).Substr(0, 20);
-            if (!crypto.EqualHex(expectedAuth, authHex)) {
-                return new Zip { Entries: entries, Hex: "", Zip64: false, Ok: false, Error: "aes_auth_failed:" + name };
+            const expectedAuth: string = WangCrypto.HmacSha1Hex(authKey, cipherHex).Substr(0, 20);
+            if (!WangCrypto.EqualHex(expectedAuth, authHex)) {
+                return FailZip("aes_auth_failed:" + name);
             }
-            payloadHex = crypto.AesCtrLeHex(encKey, 1, cipherHex);
+            payloadHex = WangCrypto.AesCtrLeHex(encKey, 1, cipherHex);
         } else if (encrypted) {
             if (password == "") {
-                return new Zip { Entries: entries, Hex: "", Zip64: false, Ok: false, Error: "encrypted_zip_password_required:" + name };
+                return FailZip("encrypted_zip_password_required:" + name);
             }
             if (compSize < 12) {
-                return new Zip { Entries: entries, Hex: "", Zip64: false, Ok: false, Error: "bad_encryption_header:" + name };
+                return FailZip("bad_encryption_header:" + name);
             }
 
             const cipher = NewZipCrypto(password);
             const headerHex: string = DecryptZipCrypto(cipher, wireHex, 0, 12);
             var expectedCheck: int64 = (crc / 16777216) % 256;
             if ((flags / 8) % 2 == 1) { expectedCheck = (modTime / 256) % 256; }
-            if (bytes.ByteAt(headerHex, 11) != expectedCheck) {
-                return new Zip { Entries: entries, Hex: "", Zip64: false, Ok: false, Error: "bad_password:" + name };
+            if (ByteCodec.ByteAt(headerHex, 11) != expectedCheck) {
+                return FailZip("bad_password:" + name);
             }
             payloadHex = DecryptZipCrypto(cipher, wireHex, 12, compSize - 12);
         }
 
         var dataHex: string = payloadHex;
         if (dataMethod == 8) {
-            const inflated = deflate.InflateRaw(payloadHex, -1);
+            const inflated = Deflate.InflateRawLimited(payloadHex, uncompSize as int32, uncompSize as int32);
             if (!inflated.Ok) {
-                return new Zip { Entries: entries, Hex: "", Zip64: false, Ok: false, Error: "deflate_" + inflated.Error };
+                return FailZip("deflate_" + inflated.Error);
             }
             dataHex = inflated.Hex;
         } else if (dataMethod != 0) {
-            return new Zip { Entries: entries, Hex: "", Zip64: false, Ok: false, Error: "unsupported_method_" + ToString(dataMethod) };
+            return FailZip("unsupported_method_" + ToString(dataMethod));
         }
 
         if (uncompSize != dataHex.Len() / 2) {
-            return new Zip { Entries: entries, Hex: "", Zip64: false, Ok: false, Error: "size_mismatch:" + name };
+            return FailZip("size_mismatch:" + name);
         }
-        if ((!isAes || crc != 0) && Crc32(dataHex) != crc) {
-            return new Zip { Entries: entries, Hex: "", Zip64: false, Ok: false, Error: "crc_mismatch:" + name };
+        if ((!isAes || aesVersion == 1) && Crc32(dataHex) != crc) {
+            return FailZip("crc_mismatch:" + name);
         }
 
+        outputBytes += uncompSize;
         entries.Push(new Entry {
             Name: name,
             DataHex: dataHex,
@@ -513,7 +613,8 @@ pub fn ParseWithPassword(hex: string, password: string) -> Zip {
         p += 46 + nameLen + extraLen + commentLen;
         i += 1;
     }
-    return new Zip { Entries: entries, Hex: h, Zip64: false, Ok: true, Error: "" };
+    if (p != centralEnd) { return FailZip("central_size_mismatch"); }
+    return new Zip { Entries: entries, Hex: h, Zip64: wasZip64, Ok: true, Error: "" };
 }
 
 pub fn Find(z: Zip, name: string) -> string {
@@ -534,6 +635,7 @@ pub fn XzIsXz(hex: string) -> bool { return Xz.IsXz(hex); }
 pub fn XzCompress(dataHex: string) -> string { return Xz.Compress(dataHex); }
 pub fn XzDecompress(hex: string) -> string { return Xz.Decompress(hex).DataHex; }
 pub fn XzDecompressResult(hex: string) -> Xz.XzResult { return Xz.Decompress(hex); }
+pub fn XzDecompressLimited(hex: string, maxOutput:int32)->Xz.XzResult { return Xz.DecompressLimited(hex,maxOutput); }
 
 // ---------------------------------------------------------------------------
 // Zstandard frame container (raw/RLE blocks)
@@ -545,8 +647,10 @@ pub fn ZstdIsZstd(hex: string) -> bool { return Zstd.IsZstd(hex); }
 pub fn ZstdCompress(dataHex: string) -> string { return Zstd.Compress(dataHex); }
 pub fn ZstdDecompress(hex: string) -> string { return Zstd.Decompress(hex).DataHex; }
 pub fn ZstdDecompressResult(hex: string) -> Zstd.ZstdResult { return Zstd.Decompress(hex); }
+pub fn ZstdDecompressLimited(hex: string, maxOutput:int32)->Zstd.ZstdResult { return Zstd.DecompressLimited(hex,maxOutput); }
 
 pub fn BrotliIsBrotli(hex: string) -> bool { return Brotli.IsBrotli(hex); }
 pub fn BrotliCompress(dataHex: string) -> string { return Brotli.Compress(dataHex); }
 pub fn BrotliDecompress(hex: string) -> string { return Brotli.Decompress(hex).DataHex; }
 pub fn BrotliDecompressResult(hex: string) -> Brotli.BrotliResult { return Brotli.Decompress(hex); }
+pub fn BrotliDecompressLimited(hex: string, maxOutput:int32)->Brotli.BrotliResult { return Brotli.DecompressLimited(hex,maxOutput); }

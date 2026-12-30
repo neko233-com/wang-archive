@@ -1,7 +1,9 @@
 // Zstandard frame container: writes valid frames with raw/RLE blocks (no entropy compression),
 // reads frames made of raw/RLE blocks (compressed blocks are rejected explicitly).
 
-import bytes;
+import ByteCodec;
+import "HexInput.wang" as HexInput;
+import "XxHash64.wang" as XxHash64;
 
 pub class ZstdResult {
     Ok: bool;
@@ -10,17 +12,17 @@ pub class ZstdResult {
 }
 
 fn Le32(v: int64) -> string {
-    return bytes.WriteU32LE(v);
+    return ByteCodec.WriteU32LE(v);
 }
 
 fn Le64(v: int64) -> string {
-    return bytes.WriteU32LE(v % 4294967296) + bytes.WriteU32LE(v / 4294967296);
+    return ByteCodec.WriteU32LE(v % 4294967296) + ByteCodec.WriteU32LE(v / 4294967296);
 }
 
 fn ReadU24LE(h: string, pos: int64) -> int64 {
-    const b0: int64 = bytes.ByteAt(h, pos);
-    const b1: int64 = bytes.ByteAt(h, pos + 1);
-    const b2: int64 = bytes.ByteAt(h, pos + 2);
+    const b0: int64 = ByteCodec.ByteAt(h, pos);
+    const b1: int64 = ByteCodec.ByteAt(h, pos + 1);
+    const b2: int64 = ByteCodec.ByteAt(h, pos + 2);
     return b0 + b1 * 256 + b2 * 65536;
 }
 
@@ -30,13 +32,14 @@ pub fn IsZstd(hex: string) -> bool {
 }
 
 pub fn Compress(dataHex: string) -> string {
-    const h: string = dataHex.Trim();
+    if (dataHex.Len() > 2097152 || !HexInput.Valid(dataHex)) { return ""; }
+    const h: string = dataHex.ToLower();
     const n: int64 = h.Len() / 2;
     var out: string = "28b52ffd";
     if (n < 256) {
-        out += "20" + bytes.HexByte(n);
+        out += "20" + ByteCodec.HexByte(n);
     } else if (n < 65792) {
-        out += "60" + bytes.HexByte((n - 256) % 256) + bytes.HexByte((n - 256) / 256);
+        out += "60" + ByteCodec.HexByte((n - 256) % 256) + ByteCodec.HexByte((n - 256) / 256);
     } else if (n <= 4294967295) {
         out += "a0" + Le32(n);
     } else {
@@ -53,11 +56,11 @@ pub fn Compress(dataHex: string) -> string {
         if (chunk > 131072) { chunk = 131072; }
         var isRle: bool = false;
         if (chunk > 1) {
-            const first: int64 = bytes.ByteAt(h, pos);
+            const first: int64 = ByteCodec.ByteAt(h, pos);
             var allSame: bool = true;
             var k: int64 = 1;
             while (k < chunk) {
-                if (bytes.ByteAt(h, pos + k) != first) { allSame = false; break; }
+                if (ByteCodec.ByteAt(h, pos + k) != first) { allSame = false; break; }
                 k += 1;
             }
             if (allSame) { isRle = true; }
@@ -67,33 +70,45 @@ pub fn Compress(dataHex: string) -> string {
         var blockType: int64 = 0;
         if (isRle) { blockType = 1; }
         const headerVal: int64 = lastBit + blockType * 2 + chunk * 8;
-        out += bytes.HexByte(headerVal % 256) + bytes.HexByte((headerVal / 256) % 256) + bytes.HexByte((headerVal / 65536) % 256);
+        out += ByteCodec.HexByte(headerVal % 256) + ByteCodec.HexByte((headerVal / 256) % 256) + ByteCodec.HexByte((headerVal / 65536) % 256);
         if (isRle) {
-            out += bytes.HexByte(bytes.ByteAt(h, pos));
+            out += ByteCodec.HexByte(ByteCodec.ByteAt(h, pos));
         } else {
-            out += bytes.SliceBytes(h, pos, chunk);
+            out += ByteCodec.SliceBytes(h, pos, chunk);
         }
         pos += chunk;
     }
     return out;
 }
 
-pub fn Decompress(hex: string) -> ZstdResult {
-    const h: string = hex.Trim();
+pub fn Decompress(hex: string) -> ZstdResult { return DecompressLimited(hex,1048576); }
+
+pub fn DecompressLimited(hex: string,maxOutput:int32) -> ZstdResult {
+    if (maxOutput<0 || maxOutput>8388608) { return Fail("invalid_limit"); }
+    if (hex.Len()>16777216) { return Fail("input_limit"); }
+    if (!HexInput.Valid(hex)) { return Fail("invalid_hex"); }
+    const h: string = hex.ToLower();
     if (!h.StartsWith("28b52ffd")) { return Fail("bad_zstd_magic"); }
     const total: int64 = h.Len() / 2;
     var pos: int64 = 4;
     if (pos >= total) { return Fail("truncated_header"); }
-    const fhd: int64 = bytes.ByteAt(h, pos);
+    const fhd: int64 = ByteCodec.ByteAt(h, pos);
     pos += 1;
     const fcsFlag: int64 = fhd / 64;
     const singleSegment: bool = (fhd / 32) % 2 == 1;
     const checksumFlag: bool = (fhd / 4) % 2 == 1;
     const dictFlag: int64 = fhd % 4;
-    if ((fhd / 8) % 2 != 0) { return Fail("reserved_frame_header_bit"); }
+    if ((fhd / 8) % 4 != 0) { return Fail("reserved_frame_header_bit"); }
+    var window: int64 = 8388608;
     if (!singleSegment) {
         if (pos >= total) { return Fail("truncated_window_descriptor"); }
-        pos += 1;
+        const wd = ByteCodec.ByteAt(h,pos); pos += 1;
+        const exponent = wd/8+10;
+        if (exponent>23) { return Fail("window_limit"); }
+        var base: int64 = 1; var shift: int32=0;
+        while (shift<exponent) { base*=2;shift+=1; }
+        window=base+base/8*(wd%8);
+        if (window>8388608) { return Fail("window_limit"); }
     }
     if (dictFlag == 1) { pos += 1; }
     if (dictFlag == 2) { pos += 2; }
@@ -103,26 +118,29 @@ pub fn Decompress(hex: string) -> ZstdResult {
     if (fcsFlag == 0) {
         if (singleSegment) {
             if (pos >= total) { return Fail("truncated_content_size"); }
-            fcs = bytes.ByteAt(h, pos);
+            fcs = ByteCodec.ByteAt(h, pos);
             pos += 1;
         }
     } else if (fcsFlag == 1) {
         if (pos + 2 > total) { return Fail("truncated_content_size"); }
-        fcs = bytes.ByteAt(h, pos) + bytes.ByteAt(h, pos + 1) * 256 + 256;
+        fcs = ByteCodec.ByteAt(h, pos) + ByteCodec.ByteAt(h, pos + 1) * 256 + 256;
         pos += 2;
     } else if (fcsFlag == 2) {
         if (pos + 4 > total) { return Fail("truncated_content_size"); }
-        fcs = bytes.ByteAt(h, pos) + bytes.ByteAt(h, pos + 1) * 256 + bytes.ByteAt(h, pos + 2) * 65536 + bytes.ByteAt(h, pos + 3) * 16777216;
+        fcs = ByteCodec.ByteAt(h, pos) + ByteCodec.ByteAt(h, pos + 1) * 256 + ByteCodec.ByteAt(h, pos + 2) * 65536 + ByteCodec.ByteAt(h, pos + 3) * 16777216;
         pos += 4;
     } else {
         if (pos + 8 > total) { return Fail("truncated_content_size"); }
-        fcs = bytes.ByteAt(h, pos) + bytes.ByteAt(h, pos + 1) * 256 + bytes.ByteAt(h, pos + 2) * 65536 + bytes.ByteAt(h, pos + 3) * 16777216;
-        fcs = fcs + (bytes.ByteAt(h, pos + 4) + bytes.ByteAt(h, pos + 5) * 256 + bytes.ByteAt(h, pos + 6) * 65536 + bytes.ByteAt(h, pos + 7) * 16777216) * 4294967296;
+        fcs = ByteCodec.ByteAt(h, pos) + ByteCodec.ByteAt(h, pos + 1) * 256 + ByteCodec.ByteAt(h, pos + 2) * 65536 + ByteCodec.ByteAt(h, pos + 3) * 16777216;
+        if (ByteCodec.ReadU32LE(h,pos+4)!=0) { return Fail("output_limit"); }
         pos += 8;
     }
+    if (fcs>maxOutput) { return Fail("output_limit"); }
+    if (singleSegment) { window=fcs; }
     var out: string = "";
-    var last: bool = false;
+    var last: bool = false; var blockCount: int32=0;
     while (!last) {
+        blockCount+=1; if (blockCount>4096) { return Fail("block_limit"); }
         if (pos + 3 > total) { return Fail("truncated_block_header"); }
         const bh: int64 = ReadU24LE(h, pos);
         pos += 3;
@@ -130,17 +148,19 @@ pub fn Decompress(hex: string) -> ZstdResult {
         const btype: int64 = (bh / 2) % 4;
         const bsize: int64 = bh / 8;
         if (btype == 3) { return Fail("reserved_block_type"); }
+        if (bsize>window || bsize>maxOutput-out.Len()/2 || (fcs>=0 && bsize>fcs-out.Len()/2)) { return Fail("output_limit"); }
         if (btype == 1) {
             if (bsize > 131072) { return Fail("block_too_large"); }
             if (pos >= total) { return Fail("truncated_rle_block"); }
-            const b: string = bytes.SliceBytes(h, pos, 1);
+            const b: string = ByteCodec.SliceBytes(h, pos, 1);
             pos += 1;
-            var k: int64 = 0;
-            while (k < bsize) { out += b; k += 1; }
+            // Binary doubling produces exactly bsize bytes with logarithmic concatenation.
+            var tile: string = b; var remaining = bsize;
+            while (remaining > 0) { if (remaining%2==1) { out+=tile; } remaining=remaining/2; if (remaining>0) { tile+=tile; } }
         } else if (btype == 0) {
             if (bsize > 131072) { return Fail("block_too_large"); }
             if (pos + bsize > total) { return Fail("truncated_raw_block"); }
-            out += bytes.SliceBytes(h, pos, bsize);
+            out += ByteCodec.SliceBytes(h, pos, bsize);
             pos += bsize;
         } else {
             return Fail("compressed_zstd_block_unsupported");
@@ -148,6 +168,8 @@ pub fn Decompress(hex: string) -> ZstdResult {
     }
     if (checksumFlag) {
         if (pos + 4 > total) { return Fail("truncated_checksum"); }
+        const checksum = XxHash64.Hash(Crypto.HexDecodeBytes(out)) % 4294967296;
+        if (checksum != ByteCodec.ReadU32LE(h,pos) as uint64) { return Fail("checksum_mismatch"); }
         pos += 4;
     }
     if (pos != total) { return Fail("trailing_bytes"); }

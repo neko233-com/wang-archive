@@ -1,34 +1,21 @@
 ---
 name: wang-archive
-description: "Build or inspect ZIP/ZIP64 archive entries and supported encryption/container metadata."
+description: "Inspect or build bounded in-memory ZIP/ZIP64 and raw XZ/Zstandard/Brotli containers."
 ---
 
-<!-- wang-library-agent-skill:v1 -->
 # wang-archive
 
-Use the exact package API, not a guessed standard-library equivalent.
+Package `wang-archive` 0.10.0, canonical module `Archive`, entry `src/Archive.wang`. Read `wang.toml`, exact `wang.lock`, source and README. No legacy import alias, installed stock compiler with `CWANG=0` only. Dependency aliases ByteCodec, Crc, Deflate, WangCrypto, WangJson use exact checked v3 pins; do not silently update branch tips or hand-edit installed receipts. New consumers may declare `Archive = { git = "https://github.com/neko233-com/wang-archive", branch = "main" }` and deliberately install a reviewed full commit. Import `Archive`.
 
-- Package: `wang-archive`, manifest version `0.9.1`, entry `src/lib.wang`.
-- Source revision: `6e5c708ec6605d50efcffc44926b9fd9d2c30e61` (reviewed source, not a release tag).
-- Catalog source evidence: `not catalogued (not a runtime proof)` (historical proof may differ from the source revision).
-- Declared dependency aliases: bytes, deflate, crc, crypto, wjson. Preserve a checked lock and the configured shared cache.
-- Read `wang.toml`, `src/lib.wang`, and `README.md` before implementing a consumer; exact signatures and limitations live there. Relative imports are case-sensitive.
-- For a new consumer, the named-ref descriptor is `archive = { git = "https://github.com/neko233-com/wang-archive", branch = "main" }` under `[dependencies]`. Verify the resolved commit against the source you reviewed and retain its exact lock. Import with `import archive;`. Do not silently update an existing lock.
+## Route
 
-## Choose the API
+- ZIP writer: `NewZip`, `AddStored`, `AddDeflated`, `EnableZip64`, `Build`; check each bool and final `Ok`. For a bounded reader use `ParseLimited(hex,password,maxOutput,maxEntries)` and check `Ok`/`Error` before entries. `Find` cannot distinguish empty and missing; inspect exact entry names. No paths are opened. Never interpret name validation as safe filesystem extraction, and don't use real passwords or sensitive archives in fixtures.
+- `AddAesStored(z,name,dataHex,password,strength,saltHex)` / `AddAesDeflated` for WinZip AES AE-2 interchange, empty salt for secure random; explicit salt only in test vectors. Legacy ZipCrypto for old read-only recovery, no crypto audit.
+- Xz/Zstd/Brotli use exact `*DecompressLimited(hex,maxOutput)` or `*DecompressResult`, not ambiguous string sentinel. XZ supports raw LZMA2 chunks with verified no-check/CRC32 stream; Zstd raw/RLE checksum-verified; Brotli raw only. No arbitrary entropy-compressed format support.
+- Default 1 MiB plaintext, reader explicit ≤8 MiB, ZIP entries default1024 / explicit4096; encrypted entries cap32. Inputs ≤8 MiB bytes, hex text twice size. ZIP encoder aggregate ≤1 MiB and bounded wire data. Malformed, unsupported and budget-exceeded cases fail closed; never expose partial plaintext from failed ZIP.
 
-`NewZip`, `AddStored`, `AddDeflated`, `EnableZip64`, `Build`, `Parse`
+## Verification
 
-- Select explicit stored/deflated method, inspect parse result and entry limits before extracting; use forced ZIP64 on tiny samples to test metadata.
+Run `CWANG=0 wang check --ownership .`; use one affected `CWANG=0 wang test --strict --jobs 1 . NAME --exact` against tiny synthetic fixtures. Installed v3 graph: use `wang get --install ALIAS --commit FULL_COMMIT` for missing exact objects, not moving ref update. Test `zip_bounded_paths_and_output_transaction`, `zip64_overflow_and_exact_comment_extent`, `raw_container_integrity_and_output_limits`, `zstd_checksum_reference_lengths` according to scope. No production/platform/native claim absent actual proof. Keep owned scratch out of Git and preserve original fixture bytes.
 
-## Boundaries
-
-- No claim all archive formats, arbitrary/bomb-safe extraction or audited cryptographic protection; do not extract path-traversing entries or use real passwords in fixtures.
-
-## Local validation
-
-- The five dependency selectors track `main`. For an archive development checkout with an empty `WANG_HOME`, run `wang get --update .`, review any changes to the tracked `wang.lock`, and verify the resolved commits before testing. With the matching cache already present, run `wang get .` to reuse the lock.
-
-- Start with `wang check .`; run only the affected existing test group(s): `tests/Archive.test.wang`, `tests/Resources.test.wang`.
-- Example from repo root: `wang test tests/Archive.test.wang --strict -j 1` and `wang test tests/Archive.test.wang --strict --native -j 1`. These are commands, not new verification receipts. Use only the changed test group during development; use explicit synthetic/local service fixtures and remove only owned scratch processes/files.
-- If the checked compiler or dependency rejects older syntax, migrate intentionally with tests; never disable ownership to hide a diagnostic. Do not claim TLS, live service, platform or production acceptance beyond actual evidence.
+Current scoped Mac stock0 source/VM receipt: Wang 1.0.11 candidate `c2046ad7fb3379e1064d6d570e99e9eaf703db36ca618f43687f6863025a7278`, strict zero and 21 distinct targeted tests; current AES128/192/256 ciphertext fixtures and tiny AES128 writer/read actually passed. Two original expensive aggregate AES tests retained, not repeated. See README for exact limits and no native/platform/full-codec/security claim. Exact dependency lock SHA256 `2e31ad936c38dbc90a0150ee300c363fd67feeaacd9c2f2b646a2f02b28193de`.

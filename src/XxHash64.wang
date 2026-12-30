@@ -1,0 +1,43 @@
+// XXH64 seed 0, used only for the checksum field of Zstandard frames.
+// All modular uint64 additions/multiplications use checked-safe 32-bit limbs.
+const Prime1: uint64 = 11400714785074694791;
+const Prime2: uint64 = 14029467366897019727;
+const Prime3: uint64 = 1609587929392839161;
+const Prime4: uint64 = 9650029242287828579;
+const Prime5: uint64 = 2870177450012600261;
+const Base: uint64 = 4294967296;
+fn Add(a:uint64,b:uint64)->uint64 {
+    const low = a%Base+b%Base;
+    const high = (a/Base+b/Base+low/Base)%Base;
+    return high*Base+low%Base;
+}
+fn Mul(a:uint64,b:uint64)->uint64 {
+    const low = (a%Base)*(b%Base);
+    const high = (low/Base+((a/Base)*(b%Base))%Base+((b/Base)*(a%Base))%Base)%Base;
+    return high*Base+low%Base;
+}
+fn Xor(a:uint64,b:uint64)->uint64 {
+    var x=a;var y=b;var result:uint64=0;var bit:uint64=1;var i:int32=0;
+    while (i<64) { if (x%2!=y%2) { result+=bit; } x=x/2;y=y/2;i+=1;if(i<64){bit*=2;} }
+    return result;
+}
+fn Power(n:int32)->uint64 { var result:uint64=1;var i:int32=0;while(i<n){result*=2;i+=1;}return result; }
+fn Rotate(v:uint64,n:int32)->uint64 { const limit=Power(64-n);return (v%limit)*Power(n)+v/limit; }
+fn Round(acc:uint64,lane:uint64)->uint64 { return Mul(Rotate(Add(acc,Mul(lane,Prime2)),31),Prime1); }
+fn Merge(acc:uint64,lane:uint64)->uint64 { return Add(Mul(Xor(acc,Round(0,lane)),Prime1),Prime4); }
+fn Read(data:bytes,offset:int32,count:int32)->uint64 { var v:uint64=0;var i=count;while(i>0){i-=1;v=v*256+(data[offset+i] as uint64);}return v; }
+// Caller has already validated hex and bounded decoded bytes.
+pub fn Hash(data:bytes)->uint64 {
+    const n=data.Len();var pos:int32=0;var h:uint64=Prime5;
+    if(n>=32){
+        var a=Add(Prime1,Prime2);var b=Prime2;var c:uint64=0;var d:uint64=7046029288634856825;
+        while(pos<=n-32){a=Round(a,Read(data,pos,8));b=Round(b,Read(data,pos+8,8));c=Round(c,Read(data,pos+16,8));d=Round(d,Read(data,pos+24,8));pos+=32;}
+        h=Add(Add(Rotate(a,1),Rotate(b,7)),Add(Rotate(c,12),Rotate(d,18)));
+        h=Merge(h,a);h=Merge(h,b);h=Merge(h,c);h=Merge(h,d);
+    }
+    h=Add(h,n as uint64);
+    while(pos<=n-8){h=Add(Mul(Rotate(Xor(h,Round(0,Read(data,pos,8))),27),Prime1),Prime4);pos+=8;}
+    if(pos<=n-4){h=Add(Mul(Rotate(Xor(h,Mul(Read(data,pos,4),Prime1)),23),Prime2),Prime3);pos+=4;}
+    while(pos<n){h=Mul(Rotate(Xor(h,Mul(data[pos] as uint64,Prime5)),11),Prime1);pos+=1;}
+    h=Mul(Xor(h,h/Power(33)),Prime2);h=Mul(Xor(h,h/Power(29)),Prime3);return Xor(h,h/Power(32));
+}

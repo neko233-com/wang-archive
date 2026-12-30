@@ -1,23 +1,23 @@
-import "../src/Resources.wang" as res;
+import "../src/Resources.wang" as Resources;
 
 @Version("1")
 
 @Test
 fn archive_manifest_matches_embedded_default(){
     const text: string = Fs.ReadToString("src/resources/manifest.json");
-    Assert(res.ValidateManifest(text).Ok);
-    AssertEq(text.Trim(), res.ManifestJson());
-    AssertEq(res.ValidateManifest(r#"{}"#).Error, "name_mismatch");
+    Assert(Resources.ValidateManifest(text).Ok);
+    AssertEq(text.Trim(), Resources.ManifestJson());
+    AssertEq(Resources.ValidateManifest(r#"{}"#).Error, "name_mismatch");
 }
 
 @Test
 fn compressed_zip_fixture_validates(){
     const hex: string = Fs.ReadToString("tests/resources/compressed.zip.hex");
-    const v = res.ValidateZip(hex);
+    const v = Resources.ValidateZip(hex);
     AssertEq(v.Error, "");
     Assert(v.Ok);
     AssertEq(v.Entries, 1);
     AssertEq(v.DeflateEntries, 1);
-    AssertEq(res.ValidateZip("").Error, "empty");
-    Assert(!res.ValidateZip("0000").Ok);
+    AssertEq(Resources.ValidateZip("").Error, "empty");
+    Assert(!Resources.ValidateZip("0000").Ok);
 }
